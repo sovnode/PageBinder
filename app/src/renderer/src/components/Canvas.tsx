@@ -4,7 +4,7 @@ import type { PageDoc, EditorJSON, CanvasObject, FileEntry, MailMeta, DrawTool, 
 import { ShapeObject } from './ShapeObject'
 import { lineBox, snapLineEnd } from '@shared/render/shapeSvg'
 import type { BorderTarget, BorderWeight } from '@shared/render/tableBorders'
-import { TextContainer } from './TextContainer'
+import { TextContainer, type TextMenuExtra } from './TextContainer'
 import { ImageObject } from './ImageObject'
 import { FileCard } from './FileCard'
 import { ContextMenu, type MenuItem } from './ContextMenu'
@@ -18,7 +18,8 @@ import { defaultLineHeight, newParagraphAttrs, setDefaultLineHeight } from '../t
 import { TEXT_IMAGE_WIDTHS } from '@shared/render/textImage'
 import { NodeSelection } from '@tiptap/pm/state'
 import type { AnchoredPicture } from '@shared/types'
-import { replaceMisspelling, addToDictionary, misspellingFromReport, type Misspelling } from '../spelling'
+import { replaceMisspelling, addToDictionary, misspellingFromReport } from '../spelling'
+import { removeLinks } from '../links'
 
 function newId(): string {
   const bytes = new Uint8Array(12)
@@ -141,7 +142,7 @@ export function Canvas({
   const suppressClickRef = useRef(false)
   const [heights, setHeights] = useState<Record<string, number>>({})
   const [guides, setGuides] = useState<{ x?: number; y?: number }>({})
-  const [objectMenu, setObjectMenu] = useState<{ id: string; x: number; y: number; tableEditor?: Editor | null; textEditor?: Editor | null; extra?: { pictureId?: string; at?: { x: number; y: number }; spelling?: Misspelling } } | null>(null)
+  const [objectMenu, setObjectMenu] = useState<{ id: string; x: number; y: number; tableEditor?: Editor | null; textEditor?: Editor | null; extra?: TextMenuExtra } | null>(null)
   const objectMenuRef = useRef(objectMenu)
   objectMenuRef.current = objectMenu
   // Windows reports the red-underlined word under a right-click a moment after the text box's menu
@@ -587,7 +588,7 @@ export function Canvas({
   const relFor = (o: CanvasObject): string => (o.kind === 'file' ? `${pageRel}/attachments/${o.name}` : `${pageRel}/images/${(o as { name: string }).name}`)
 
   const [borderWeight, setBorderWeight] = useState<BorderWeight>('thin')
-  const menuItems = (id: string, tableEditor: Editor | null = null, textEditor: Editor | null = null, extra?: { pictureId?: string; at?: { x: number; y: number }; spelling?: Misspelling }): MenuItem[] => {
+  const menuItems = (id: string, tableEditor: Editor | null = null, textEditor: Editor | null = null, extra?: TextMenuExtra): MenuItem[] => {
     const obj = doc.objects.find((o) => o.id === id)
     if (!obj) return []
     const orderIds = selectedIds.has(id) && selectedIds.size > 1 ? new Set(selectedIds) : new Set([id])
@@ -638,6 +639,10 @@ export function Canvas({
         else items.push({ label: 'No spelling suggestions', disabled: true })
         items.push({ label: 'Add to dictionary', onClick: () => void addToDictionary(ed, spelling) }, { separator: true })
       }
+      // A link was right-clicked, or the highlighted text touches one. PageBinder no longer makes
+      // links, so this is the way to drop one that came with pasted text or from 1.2.5.
+      const links = extra?.links
+      if (ed && links?.length) items.push({ label: 'Remove link', onClick: () => removeLinks(ed, links) }, { separator: true })
       if (ed) {
         // A picture inside the text is selected: its wrap and size.
         const sel = ed.state.selection

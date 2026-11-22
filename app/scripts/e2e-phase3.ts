@@ -49,6 +49,17 @@ async function main(): Promise<void> {
       { kind: 'text', id: 'ribbon-b', x: 96, y: 420, width: 560, content: { type: 'doc', content: [para(run('Courier twelve underlined', [{ type: 'underline' }, look('"Courier New", Courier, monospace', '12px')]))] } }
     ]
   })
+  // A page with links saved the way 1.2.5 saved them, for step 9: one with part of its text bold,
+  // and one that ends its paragraph.
+  const linksPage = await createPage(root, sec, 'Links')
+  const imported = 'https://example.com/imported'
+  const linked = (href: string): object => ({ type: 'link', attrs: { href, target: '_blank', rel: 'noopener noreferrer nofollow', class: null, title: null } })
+  await savePage(root, linksPage.relPath, {
+    ...linksPage.doc,
+    objects: [
+      { kind: 'text', id: 'links-a', x: 96, y: 200, width: 560, content: { type: 'doc', content: [para(run('Before '), run('Imported ', [linked(imported)]), run('link', [linked(imported), { type: 'bold' }]), run(' after.')), para(run('Plain words only.')), para(run('Ends with '), run('Last link', [linked('https://example.com/last')]))] } }
+    ]
+  })
   const shots = process.env['E2E_SHOTS'] ?? base
   await fs.mkdir(shots, { recursive: true })
   const step = (s: string): void => {
@@ -419,8 +430,8 @@ async function main(): Promise<void> {
     }
     assert(got === want, `the ribbon shows ${want} ${where} (it shows ${got})`)
   }
-  // Click in the middle of a word on the canvas, scrolled into view first.
-  const clickWord = async (word: string): Promise<void> => {
+  // The middle of a word on the canvas, scrolled into view first.
+  const wordCentre = async (word: string): Promise<{ x: number; y: number }> => {
     const at = await page.evaluate((w) => {
       const walker = document.createTreeWalker(document.querySelector('.canvas')!, NodeFilter.SHOW_TEXT)
       for (let n = walker.nextNode(); n; n = walker.nextNode()) {
@@ -436,6 +447,11 @@ async function main(): Promise<void> {
       return null
     }, word)
     assert(at, `"${word}" is on the page`)
+    return at
+  }
+  // Click in the middle of a word on the canvas.
+  const clickWord = async (word: string): Promise<void> => {
+    const at = await wordCentre(word)
     await page.mouse.click(at.x, at.y)
   }
   const optionCounts = (): Promise<string> => page.evaluate(() => `${document.querySelectorAll('.tb-select.font option').length} fonts, ${document.querySelectorAll('.tb-select.size option').length} sizes`)
@@ -469,6 +485,144 @@ async function main(): Promise<void> {
   await clickWord('Courier')
   await expectRibbon('Courier New / 12 / underline', 'after a click back in the second text box where its caret already was')
   step('the ribbon shows the font, size, and style at the caret wherever it goes, including ones its lists lack')
+
+  // 9. Web addresses that are typed or pasted stay plain text, and text after a link stays out of
+  // it (the user's request for 1.2.6: an address turned into a link, and the text after it joined
+  // the link). Links already in a page, or in pasted HTML, stay links; right-click > Remove link
+  // takes one off in full, and Ctrl+Z puts it back.
+  await page.locator('.page-row', { hasText: 'Links' }).click()
+  await page.waitForSelector('.text-container[data-object-id="links-a"] .tiptap a')
+  const linksHtml = (): Promise<string> => fs.readFile(join(root, linksPage.relPath, 'page.html'), 'utf8')
+  // Every linked piece of text in the saved page, with its address, in order.
+  const savedLinks = async (): Promise<string[]> => {
+    const d = JSON.parse(await fs.readFile(join(root, linksPage.relPath, 'page.json'), 'utf8')) as PageDoc
+    const out: string[] = []
+    type Node = { text?: string; marks?: { type: string; attrs?: { href?: string } }[]; content?: Node[] }
+    const walk = (n: Node): void => {
+      const l = n.marks?.find((m) => m.type === 'link')
+      if (n.text !== undefined && l) out.push(`[${n.text}](${l.attrs?.href})`)
+      for (const c of n.content ?? []) walk(c)
+    }
+    for (const o of d.objects) if (o.kind === 'text') walk(o.content as Node)
+    return out
+  }
+  const shownLinks = (): Promise<string[]> => page.locator('.canvas .tiptap a').allTextContents()
+  const importedHtml = `<a target="_blank" rel="noopener noreferrer nofollow" href="${imported}">Imported <strong>link</strong></a>`
+  assert((await linksHtml()).includes(importedHtml) && (await shownLinks()).join('|') === 'Imported link|Last link', `the seeded links show (${(await shownLinks()).join('|')})`)
+  // What the menu's Paste does with text or HTML on the clipboard (a test's Ctrl+V does not reach it).
+  const paste = async (text: string, html?: string): Promise<void> => {
+    await page.evaluate(
+      (d) => {
+        const dt = new DataTransfer()
+        dt.setData('text/plain', d.text)
+        if (d.html) dt.setData('text/html', d.html)
+        ;(document.activeElement ?? document.body).dispatchEvent(new ClipboardEvent('paste', { clipboardData: dt, bubbles: true, cancelable: true }))
+      },
+      { text, html }
+    )
+    await page.waitForTimeout(150)
+  }
+  await newBox(page, 120, 480)
+  const typedBox = page.locator('.text-container:not([data-object-id="links-a"]) .tiptap')
+  // A space or Enter after an address made it a link in 1.2.5.
+  await page.keyboard.type('see www.example.com now')
+  await page.keyboard.press('Enter')
+  await page.keyboard.type('visit https://example.org')
+  await page.keyboard.press('Enter')
+  // Pasted text that ends with an address left the caret inside a link, so what came next joined it.
+  await paste('go to www.example.net')
+  await page.keyboard.type('x')
+  await page.keyboard.press('Enter')
+  await page.waitForTimeout(150)
+  assert((await typedBox.locator('a').count()) === 0, `typed and pasted web addresses stay plain text (${await typedBox.innerHTML()})`)
+  assert((await typedBox.locator('p').nth(2).textContent()) === 'go to www.example.netx', `the pasted text and the letter typed after it (${await typedBox.locator('p').nth(2).textContent()})`)
+  // A real link in pasted HTML stays a link, and text typed straight after it does not join it.
+  await paste('Real link', '<a href="https://example.com/real">Real link</a>')
+  await page.keyboard.type(' after')
+  await page.waitForTimeout(150)
+  const realLink = typedBox.locator('a[href="https://example.com/real"]')
+  assert((await realLink.count()) === 1 && (await realLink.textContent()) === 'Real link', `a link in pasted HTML stays a link, without the text typed after it (${await typedBox.innerHTML()})`)
+  // Typing at the end of a link already in the page stays outside it too.
+  await clickWord('Last')
+  await page.keyboard.press('End')
+  await page.keyboard.type(' more')
+  await page.waitForTimeout(150)
+  assert((await shownLinks()).join('|') === 'Imported link|Last link|Real link', `text typed at the end of a link stays outside it (${(await shownLinks()).join('|')})`)
+  await save(page)
+  const expectedLinks = [`[Imported ](${imported})`, `[link](${imported})`, '[Last link](https://example.com/last)', '[Real link](https://example.com/real)']
+  assert((await savedLinks()).join('|') === expectedLinks.join('|'), `only the existing and pasted links are saved as links (${(await savedLinks()).join('|')})`)
+  assert((await linksHtml()).includes(importedHtml), 'the existing link prints as before')
+  // Saved and opened again, the links are still links.
+  await page.locator('.page-row', { hasText: 'Ribbon' }).click()
+  await page.waitForSelector('.text-container[data-object-id="ribbon-b"] .tiptap')
+  await page.locator('.page-row', { hasText: 'Links' }).click()
+  await page.waitForSelector('.text-container[data-object-id="links-a"] .tiptap a')
+  assert((await shownLinks()).join('|') === 'Imported link|Last link|Real link', `the links are still links after the page is opened again (${(await shownLinks()).join('|')})`)
+  step('typed and pasted web addresses stay plain text; existing and pasted links stay links, and text typed after one stays outside it')
+
+  // Right-click: Remove link only on a link, or with highlighted text that touches one. On Windows
+  // the browser reports the word under a right-click a moment after the menu opens, and the menu
+  // can change then (see e2e-spelling.ts), so the reports are counted and waited for.
+  await app.evaluate(({ BrowserWindow }) => {
+    const g = globalThis as Record<string, unknown>
+    g['__rightClicks'] = 0
+    for (const w of BrowserWindow.getAllWindows()) w.webContents.on('context-menu', () => (g['__rightClicks'] = ((g['__rightClicks'] as number | undefined) ?? 0) + 1))
+  })
+  const rightClicks = (): Promise<number> => app.evaluate(() => ((globalThis as Record<string, unknown>)['__rightClicks'] as number | undefined) ?? 0)
+  const menuAt = async (word: string): Promise<string[]> => {
+    const before = await rightClicks()
+    const at = await wordCentre(word)
+    await page.mouse.click(at.x, at.y, { button: 'right' })
+    await page.waitForSelector('.context-menu')
+    if (process.platform === 'win32') {
+      const deadline = Date.now() + 5000
+      while ((await rightClicks()) === before) {
+        assert(Date.now() < deadline, `the right-click on "${word}" was reported to the main process`)
+        await page.waitForTimeout(50)
+      }
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+    }
+    return page.locator('.context-menu .context-item').allTextContents()
+  }
+  const closeMenu = async (): Promise<void> => {
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.context-menu', { state: 'detached' })
+  }
+  const firstLine = page.locator('.text-container[data-object-id="links-a"] .tiptap p').first()
+  const firstLineHtml = 'Before Imported <strong>link</strong> after.'
+  await clickWord('Plain')
+  let items = await menuAt('Plain')
+  assert(!items.includes('Remove link'), `a plain word's menu has no Remove link (${items.join(' | ')})`)
+  await closeMenu()
+  items = await menuAt('Imported')
+  assert(items[0] === 'Remove link', `a link's menu starts with Remove link (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
+  await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent?.includes('Imported')))
+  assert((await firstLine.innerHTML()) === firstLineHtml, `Remove link keeps the text and its bold (${await firstLine.innerHTML()})`)
+  assert((await shownLinks()).join('|') === 'Last link|Real link', `only that link was removed (${(await shownLinks()).join('|')})`)
+  await save(page)
+  assert((await savedLinks()).join('|') === expectedLinks.slice(2).join('|'), `the removed link is gone from the saved page (${(await savedLinks()).join('|')})`)
+  const removedHtml = await linksHtml()
+  assert(!removedHtml.includes(imported) && removedHtml.includes(`<p>${firstLineHtml}</p>`), 'the removed link no longer prints, and its text does')
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Imported link'))
+  await save(page)
+  assert((await savedLinks()).join('|') === expectedLinks.join('|'), `Ctrl+Z puts the link back (${(await savedLinks()).join('|')})`)
+  // Highlighted text that takes in only part of a link: the whole link goes, in one undo step.
+  await clickWord('Before')
+  await page.keyboard.press('Home')
+  for (let i = 0; i < 'Before Imp'.length; i++) await page.keyboard.press('Shift+ArrowRight')
+  assert((await page.evaluate(() => window.getSelection()?.toString())) === 'Before Imp', `part of the link is highlighted (${await page.evaluate(() => window.getSelection()?.toString())})`)
+  items = await menuAt('Before')
+  assert(items[0] === 'Remove link', `highlighted text touching a link offers Remove link (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
+  await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent?.includes('Imported')))
+  assert((await firstLine.innerHTML()) === firstLineHtml, `the whole link was removed, keeping its text (${await firstLine.innerHTML()})`)
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Imported link'))
+  await save(page)
+  assert((await savedLinks()).join('|') === expectedLinks.join('|'), `one Ctrl+Z puts the whole link back (${(await savedLinks()).join('|')})`)
+  step('right-click > Remove link takes a link off in full, keeping its text, and Ctrl+Z puts it back')
 
   await app.close()
   process.stdout.write(`\nPASS. Notebook kept at ${root}\n`)

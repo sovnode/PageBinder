@@ -11,8 +11,21 @@ import { AnchoredPictures, drawAnchoredPictures, type Corner } from '../anchored
 import { MIN_PICTURE_SIZE, textAreaWidth } from '@shared/render/anchoredPictures'
 import type { AnchoredPicture } from '@shared/types'
 import { misspellingAt, spellingFromRightClick, selectWordForReport, type Misspelling } from '../spelling'
+import { linkAt, linksInSelection, type LinkRange } from '../links'
 
 const MIN_WIDTH = 160
+
+/** What a right-click in a text box found there, for its menu. */
+export interface TextMenuExtra {
+  /** A picture anchored in the box was right-clicked. */
+  pictureId?: string
+  /** Where the click landed in the text area, for Insert picture. */
+  at?: { x: number; y: number }
+  /** A misspelled word under the pointer. */
+  spelling?: Misspelling
+  /** The links Remove link takes off. */
+  links?: LinkRange[]
+}
 
 export function TextContainer({
   obj,
@@ -42,7 +55,7 @@ export function TextContainer({
   onDelete: (id: string) => void
   onDragStart: () => void
   zoom: number
-  onContextMenu: (id: string, x: number, y: number, tableEditor: Editor | null, textEditor: Editor | null, extra?: { pictureId?: string; at?: { x: number; y: number }; spelling?: Misspelling }) => void
+  onContextMenu: (id: string, x: number, y: number, tableEditor: Editor | null, textEditor: Editor | null, extra?: TextMenuExtra) => void
   onMeasure: (id: string, height: number) => void
   /** Paper geometry, so text crossing a sheet boundary is laid out as it will print. */
   sheet: SheetGeometry
@@ -260,6 +273,8 @@ export function TextContainer({
     const inTable = !!cell && !!editor && editor.view.dom.contains(cell)
     // A misspelled word under the pointer: the menu starts with suggestions for it.
     const spelling = editor && editor.view.dom.contains(target) ? misspellingAt(editor, x, y) : null
+    // A link under the pointer, found before the caret moves below.
+    const pointed = editor ? linkAt(editor, target) : null
     if (inTable && editor) {
       // Make this editor the active one, and put the caret in the clicked cell
       // unless a group of cells is already highlighted.
@@ -298,7 +313,11 @@ export function TextContainer({
     // Where the click landed in the text area, for Insert picture.
     const area = editor ? (editor.view.dom as HTMLElement).getBoundingClientRect() : null
     const at = area ? { x: Math.max(0, (x - area.left) / zoomRef.current), y: Math.max(0, (y - area.top) / zoomRef.current) } : undefined
-    onContextMenu(obj.id, x, y, inTable && editor ? editor : null, editor ?? null, { at, ...(spelling ? { spelling } : {}) })
+    // For Remove link: every link the highlighted text touches, or else the one under the pointer.
+    // Read after the caret moves above, so a highlight that click cleared no longer counts.
+    const selected = editor ? linksInSelection(editor) : []
+    const links = selected.length ? selected : pointed ? [pointed] : []
+    onContextMenu(obj.id, x, y, inTable && editor ? editor : null, editor ?? null, { at, ...(spelling ? { spelling } : {}), ...(links.length ? { links } : {}) })
   }
 
   const focused = !!editor && active === editor && editor.isFocused

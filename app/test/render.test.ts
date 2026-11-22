@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
+import { getSchema } from '@tiptap/core'
 import { renderPageHtml } from '../src/shared/render/renderPage'
+import { documentExtensions } from '../src/shared/render/extensions'
 import { newPageDoc } from '../src/main/storage/page'
 import type { PageDoc } from '../src/shared/types'
 
@@ -92,6 +94,41 @@ describe('renderPageHtml', () => {
     const html = withFloats('<ul><li><p>Hi</p></li></ul>', floatsHtml([pic('a', 0, 0)], 400, 'images/'))
     expect(html.startsWith('<ul><li><p><span class="anchored-pusher"')).toBe(true)
     expect(html).toContain('<img class="anchored-picture" data-id="a" src="images/a.png"')
+  })
+
+  // PageBinder no longer makes links by itself, but links saved by 1.2.5 (made as a web address was
+  // typed, or pasted from email or a web page) must still show and print exactly as before. These
+  // strings were captured from 1.2.5's renderer.
+  it('renders links saved by 1.2.5 exactly as before, and keeps the link mark', () => {
+    const link = (href: string) => ({ type: 'link', attrs: { href, target: '_blank', rel: 'noopener noreferrer nofollow', class: null, title: null } })
+    const text = (t: string, marks: object[] = []) => ({ type: 'text', text: t, ...(marks.length ? { marks } : {}) })
+    const para = (...content: object[]) => ({ type: 'paragraph', content })
+    const notes = 'https://example.com/notes'
+    const html = renderPageHtml(docWith([{
+      kind: 'text', id: 't', x: 0, y: 0, width: 400,
+      content: {
+        type: 'doc',
+        content: [
+          para(text('See '), text('www.example.com', [link('http://www.example.com')]), text(' now')),
+          para(text('Bold ', [link(notes)]), text('link', [link(notes), { type: 'bold' }]), text(' after')),
+          para(text('Write', [link('mailto:someone@example.com')])),
+          // A protocol links do not allow keeps its text, with an empty address, as before.
+          para(text('Odd', [link('onenote:///notes')])),
+          { type: 'table', content: [{ type: 'tableRow', content: [{ type: 'tableCell', content: [para(text('Cell link', [link(notes)]))] }] }] }
+        ]
+      }
+    }]))
+    const a = (href: string, inner: string) => `<a target="_blank" rel="noopener noreferrer nofollow" href="${href}">${inner}</a>`
+    expect(html).toContain(`<p>See ${a('http://www.example.com', 'www.example.com')} now</p>`)
+    expect(html).toContain(`<p>${a(notes, 'Bold <strong>link</strong>')} after</p>`)
+    expect(html).toContain(`<p>${a('mailto:someone@example.com', 'Write')}</p>`)
+    expect(html).toContain(`<p>${a('', 'Odd')}</p>`)
+    expect(html).toContain(`<p>${a(notes, 'Cell link')}</p>`)
+    // The schema keeps the link mark, first as before (so it wraps other marks the same way), but it
+    // no longer stretches over text typed at its end.
+    const schema = getSchema(documentExtensions())
+    expect(Object.keys(schema.marks)).toEqual(['link', 'textStyle', 'bold', 'code', 'italic', 'strike', 'underline'])
+    expect(schema.marks['link']!.spec.inclusive).toBe(false)
   })
 
   it('escapes the title', () => {

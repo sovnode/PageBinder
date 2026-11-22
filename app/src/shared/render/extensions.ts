@@ -70,7 +70,13 @@ export const FONT_SIZES = [8, 9, 10, 11, 12, 14, 16, 18, 20, 24, 28, 32, 36, 48,
 /** `imageBase`: where pictures inside text are loaded from (the page's images folder). */
 export function documentExtensions(opts: { imageBase?: string } = {}) {
   return [
-    StarterKit.configure({ link: { openOnClick: false }, heading: false }),
+    // Web addresses that are typed or pasted stay plain text (the user's request). autolink off stops
+    // links made as you type; linkOnPaste off stops one made when an address is pasted over
+    // highlighted text; shouldAutoLink stops the paste rule that links addresses in any pasted text,
+    // which runs whatever the other two say. With autolink off the mark is not inclusive either, so
+    // text typed at the end of a link stays plain. The mark itself is unchanged, so links already in
+    // pages show, save, and print as before, and real links in pasted HTML still arrive as links.
+    StarterKit.configure({ link: { openOnClick: false, autolink: false, linkOnPaste: false, shouldAutoLink: () => false }, heading: false }),
     // Headings are no longer offered, but pages written with them still show and print them: the
     // node stays, without the typing shortcuts ("# " and Mod-Alt-1 to 6) that would make new ones.
     Heading.extend({ addInputRules: () => [], addKeyboardShortcuts: () => ({}) }),
