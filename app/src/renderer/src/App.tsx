@@ -1639,6 +1639,21 @@ export function App(): JSX.Element {
 
   /* ---------- startup ---------- */
 
+  // View > Align Page Left, kept for this computer by the main process. Asked for before the first
+  // notebook opens, so the page does not start in one place and jump to the other; a change heard
+  // first is newer.
+  const [alignLeft, setAlignLeft] = useState(false)
+  useEffect(() => {
+    let heard = false
+    void window.pagebinder.view.get().then((s) => {
+      if (!heard) setAlignLeft(s.alignPageLeft)
+    })
+    return window.pagebinder.view.onChanged((s) => {
+      heard = true
+      setAlignLeft(s.alignPageLeft)
+    })
+  }, [])
+
   const startedRef = useRef(false)
   useEffect(() => {
     if (startedRef.current) return
@@ -1838,6 +1853,7 @@ export function App(): JSX.Element {
               missing={page.missing}
               showBorder={showBorder}
               showGrid={showGrid}
+              alignLeft={alignLeft}
               zoom={zoom}
               onZoom={setZoom}
               search={search}

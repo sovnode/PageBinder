@@ -149,7 +149,8 @@ async function main(): Promise<void> {
     return page.evaluate(() => window.getSelection()?.toString() ?? '')
   }
   await highlightFirstBox()
-  await page.locator('.canvas').click({ position: { x: 900, y: 900 } })
+  // Clear space on the paper itself: with the page centred, the page area beside the paper is narrower.
+  await page.locator('.canvas').click({ position: { x: 780, y: 900 } })
   const afterSpace = await leftOver()
   assert(afterSpace === '', `a click in clear space clears the text highlight (still: ${JSON.stringify(afterSpace.slice(0, 40))})`)
   await newBox(page, 700, 950)

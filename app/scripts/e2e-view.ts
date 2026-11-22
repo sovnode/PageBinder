@@ -1,18 +1,19 @@
 /// <reference lib="dom" />
 /**
- * The View menu through the real Electron window: full screen and the bar that leaves it.
- * This suite has its own settings folder, because the View menu's settings are kept there
- * (view-settings.json) and must not reach the suites that share one.
+ * The View menu through the real Electron window: full screen and the bar that leaves it, and the
+ * page centred in the window or aligned left. This suite has its own settings folder, because the
+ * View menu's settings are kept there (view-settings.json) and must not reach the suites that share one.
  *   npx tsx scripts/e2e-view.ts
  */
 import { _electron as electron, type ElectronApplication, type Page } from 'playwright'
-import { useApp } from './e2e-save'
+import { useApp, saveViaMenu } from './e2e-save'
 import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createNotebook } from '../src/main/storage/notebook'
 import { createSection } from '../src/main/storage/section'
 import { createPage } from '../src/main/storage/page'
+import type { PageDoc } from '../src/shared/types'
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`ASSERT: ${msg}`)
@@ -87,13 +88,98 @@ async function onTop(page: Page, selector: string, x: number, y: number): Promis
   return page.evaluate(({ sel, px, py }) => !!document.elementFromPoint(px, py)?.closest(sel), { sel: selector, px: x, py: y })
 }
 
+/**
+ * Where the page sits. `off`: the paper's centre less the centre of the scroll area's content box;
+ * `left`: the page area's left edge less that content box's; both in window pixels. `margin`: the gap
+ * set left of the page area. `view` and `paper`: the content box's and the paper's widths on screen.
+ * `canvasWidth`: the page area's width in page pixels. `sideways`: the scroll area scrolls sideways.
+ */
+interface Placement {
+  off: number
+  left: number
+  margin: string
+  view: number
+  paper: number
+  canvasWidth: number
+  sideways: boolean
+}
+async function placement(page: Page): Promise<Placement> {
+  return page.evaluate(() => {
+    const scroll = document.querySelector('.canvas-scroll') as HTMLElement
+    const s = getComputedStyle(scroll)
+    const view = scroll.clientWidth - parseFloat(s.paddingLeft) - parseFloat(s.paddingRight)
+    const contentLeft = scroll.getBoundingClientRect().left + scroll.clientLeft + parseFloat(s.paddingLeft)
+    const paper = document.querySelector('.paper')!.getBoundingClientRect()
+    const canvas = document.querySelector('.canvas') as HTMLElement
+    return {
+      off: Math.round((paper.left + paper.width / 2 - (contentLeft + view / 2)) * 10) / 10,
+      left: Math.round((canvas.getBoundingClientRect().left - contentLeft) * 10) / 10,
+      margin: getComputedStyle(document.querySelector('.canvas-zoom')!).marginLeft,
+      view,
+      paper: paper.width,
+      canvasWidth: canvas.offsetWidth,
+      sideways: scroll.scrollWidth > scroll.clientWidth
+    }
+  })
+}
+
+/** Read where the page sits until `ok` holds, 3 s at most; the last reading either way. */
+async function placementWhen(page: Page, ok: (p: Placement) => boolean): Promise<Placement> {
+  let p = await placement(page)
+  for (let i = 0; i < 30 && !ok(p); i++) {
+    await page.waitForTimeout(100)
+    p = await placement(page)
+  }
+  return p
+}
+
+/** Centred: the paper's centre within 2 px of the scroll area's, wherever the paper fits beside the page list. */
+const centred = (p: Placement): boolean => (p.view >= p.paper ? Math.abs(p.off) <= 2 : p.margin === '0px')
+/** At the left, as in 1.2.5: no gap, the page area starting at the scroll area's padding. */
+const atLeft = (p: Placement): boolean => p.margin === '0px' && Math.abs(p.left) <= 0.5
+
+/** Zoom with the View menu's commands, from 100% in 10% steps, and wait until the page shows it. */
+async function zoomTo(app: ElectronApplication, page: Page, wanted: number): Promise<void> {
+  await menu(app, 'menu:zoomReset')
+  const steps = Math.round((wanted - 1) * 10)
+  for (let i = 0; i < Math.abs(steps); i++) await menu(app, steps > 0 ? 'menu:zoomIn' : 'menu:zoomOut')
+  await page.waitForFunction((z) => Number((document.querySelector('.canvas') as HTMLElement | null)?.dataset['zoom']) === z, wanted)
+}
+
+/** View > Align Page Left as the menu holds it. */
+async function alignItem(app: ElectronApplication): Promise<{ label: string; type: string; checked: boolean } | null> {
+  return app.evaluate(({ Menu }) => {
+    const found = Menu.getApplicationMenu()!.getMenuItemById('alignPageLeft')
+    return found ? { label: found.label, type: found.type, checked: found.checked } : null
+  })
+}
+
+/** Click View > Align Page Left through the menu item itself (a click flips its tick first, as in the real menu). */
+async function clickAlignLeft(app: ElectronApplication): Promise<void> {
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('alignPageLeft')!.click())
+}
+
+/** Wait until view-settings.json says Align Page Left is `on`, 3 s at most. */
+async function savedAlignLeft(userData: string, on: boolean): Promise<boolean> {
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((JSON.parse(await fs.readFile(join(userData, 'view-settings.json'), 'utf8')) as { alignPageLeft?: unknown }).alignPageLeft === on) return true
+    } catch {
+      /* not written yet */
+    }
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return false
+}
+
 async function main(): Promise<void> {
   const base = join(tmpdir(), `pagebinder-e2e-view-${Date.now()}`)
   await fs.mkdir(base, { recursive: true })
   const userData = join(base, 'userData')
   const root = await createNotebook(base, 'View notebook')
   const notes = await createSection(root, '', 'Notes', '#1D9E75')
-  await createPage(root, notes, 'First page')
+  const first = await createPage(root, notes, 'First page')
+  const pageFile = (name: string): string => join(root, first.relPath, name)
 
   const { app, page } = await launch(userData, root)
   const mac = process.platform === 'darwin'
@@ -182,7 +268,65 @@ async function main(): Promise<void> {
     step('the bar sits above an open dialog and leaves full screen without closing it')
   }
 
+  // 3. The page is centred beside the page list wherever it fits, with no sideways scroll bar. The
+  //    gap is outside the page: what is put on the page is saved where it was put on the paper.
+  await page.waitForSelector('.paper')
+  const item0 = await alignItem(app)
+  assert(item0?.label === 'Align Page Left' && item0.type === 'checkbox' && !item0.checked, `View > Align Page Left is an unticked checkbox (${JSON.stringify(item0)})`)
+  const at100 = await placementWhen(page, centred)
+  assert(centred(at100) && !at100.sideways, `the page is centred at 100%, with no sideways scroll bar (${JSON.stringify(at100)})`)
+  await page.locator('.canvas').click({ button: 'right', position: { x: 200, y: 300 } })
+  await page.locator('.context-item', { hasText: /^Text box$/ }).click()
+  await page.waitForTimeout(250)
+  await page.keyboard.type('Put here')
+  await saveViaMenu(page)
+  const put = (JSON.parse(await fs.readFile(pageFile('page.json'), 'utf8')) as PageDoc).objects.find((o) => o.kind === 'text' && JSON.stringify(o.content).includes('Put here'))
+  assert(put && Math.abs(put.x - 200) <= 1 && Math.abs(put.y - 288) <= 1, `a text box put in at 200,300 on the paper is saved there (${put ? `${put.x},${put.y}` : 'not saved'})`)
+  await zoomTo(app, page, 0.5)
+  const at50 = await placementWhen(page, centred)
+  assert(at50.view >= at50.paper && centred(at50), `the page is centred at 50% (${JSON.stringify(at50)})`)
+  step(`the page is centred in the window (${at100.margin} to its left at 100%), also at 50%, and positions on it stay measured from the paper`)
+
+  // Zoomed in beyond the window, the page goes to the left with a sideways scroll bar, as before.
+  await zoomTo(app, page, 2)
+  const at200 = await placementWhen(page, (p) => p.margin === '0px' && p.sideways)
+  assert(at200.margin === '0px' && at200.sideways, `at 200% the page is at the left and scrolls sideways (${JSON.stringify(at200)})`)
+  await zoomTo(app, page, 1)
+  const back100 = await placementWhen(page, centred)
+  assert(centred(back100) && !back100.sideways, `back at 100% the page is centred again (${JSON.stringify(back100)})`)
+  step('zoomed in beyond the window, the page goes to the left and scrolls sideways; zoomed back, it is centred again')
+
+  // 4. View > Align Page Left puts the page back at the left, laid out exactly as in 1.2.5. It is a
+  //    setting of this computer: the page's files are untouched and nothing waits to be saved.
+  const json0 = await fs.readFile(pageFile('page.json'))
+  const html0 = await fs.readFile(pageFile('page.html'))
+  await clickAlignLeft(app)
+  const left = await placementWhen(page, atLeft)
+  assert(atLeft(left), `Align Page Left puts the page at the left (${JSON.stringify(left)})`)
+  assert(left.canvasWidth === Math.round(left.paper) + 160, `the page area is as wide as in 1.2.5 (${left.canvasWidth} for paper ${left.paper})`)
+  assert(await savedAlignLeft(userData, true), 'view-settings.json says alignPageLeft true')
+  assert((await alignItem(app))?.checked === true, 'View > Align Page Left is ticked')
+  assert((await page.evaluate(() => window.pagebinder.view.get())).alignPageLeft === true, 'the page hears the new setting')
+  await page.waitForTimeout(300)
+  assert(json0.equals(await fs.readFile(pageFile('page.json'))) && html0.equals(await fs.readFile(pageFile('page.html'))), 'page.json and page.html are unchanged')
+  assert((await page.locator('.save-status.unsaved, .save-status.saving').count()) === 0, 'nothing on the page waits to be saved')
+  step('View > Align Page Left puts the page at the left as in 1.2.5, keeps it in view-settings.json, and leaves the page untouched')
+
+  // After a restart the menu is still ticked and the page still at the left; unticking it centres the page again.
   await app.close()
+  const again = await launch(userData, root)
+  assert((await alignItem(again.app))?.checked === true, 'View > Align Page Left is still ticked after a restart')
+  await again.page.waitForSelector('.paper')
+  const leftAgain = await placementWhen(again.page, atLeft)
+  assert(atLeft(leftAgain), `after a restart the page is still at the left (${JSON.stringify(leftAgain)})`)
+  await clickAlignLeft(again.app)
+  assert(await savedAlignLeft(userData, false), 'view-settings.json says alignPageLeft false again')
+  assert((await alignItem(again.app))?.checked === false, 'View > Align Page Left is unticked')
+  const centredAgain = await placementWhen(again.page, centred)
+  assert(centred(centredAgain), `unticked, the page is centred again (${JSON.stringify(centredAgain)})`)
+  step('Align Page Left is remembered after a restart, and unticking it centres the page again')
+
+  await again.app.close()
   process.stdout.write(`\nPASS: view. Files kept at ${base}\n`)
 }
 

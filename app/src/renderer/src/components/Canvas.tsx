@@ -1,5 +1,5 @@
 import type { JSX } from 'react'
-import React, { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type DragEvent } from 'react'
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent, type DragEvent } from 'react'
 import type { PageDoc, EditorJSON, CanvasObject, FileEntry, MailMeta, DrawTool, ShapeObject as ShapeModel } from '@shared/types'
 import { ShapeObject } from './ShapeObject'
 import { lineBox, snapLineEnd } from '@shared/render/shapeSvg'
@@ -9,6 +9,7 @@ import { ImageObject } from './ImageObject'
 import { FileCard } from './FileCard'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import { paperPixels } from '../paper'
+import { canvasLayout } from '@shared/canvasLayout'
 import { snapPosition } from '../snap'
 import { findRanges, applyHighlights, clearHighlights, scrollToRange } from '../highlight'
 import type { Editor } from '@tiptap/react'
@@ -63,6 +64,7 @@ export function Canvas({
   missing,
   showBorder,
   showGrid,
+  alignLeft,
   zoom,
   onZoom,
   search,
@@ -94,6 +96,8 @@ export function Canvas({
   missing: string[]
   showBorder: boolean
   showGrid: boolean
+  /** View > Align Page Left: the page at the left as in 1.2.5, instead of centred. */
+  alignLeft: boolean
   zoom: number
   onZoom: (next: number) => void
   /** Terms to highlight on the page and which match is current, or null for none. */
@@ -530,6 +534,24 @@ export function Canvas({
     return () => el.removeEventListener('wheel', onWheel)
   }, [onZoom])
 
+  // The scroll area's width inside its padding, to centre the page in (see canvasLayout). It is
+  // measured before the first paint, so the page never shows at the left first, and again whenever
+  // the window or the page list changes size. The scroll bar's place is kept (scrollbar-gutter in
+  // styles.css), so a scroll bar coming or going never moves the page under the pointer.
+  const [viewWidth, setViewWidth] = useState(0)
+  useLayoutEffect(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const measure = (): void => {
+      const style = getComputedStyle(el)
+      setViewWidth(el.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight))
+    }
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [])
+
   /** Left-click on empty canvas only clears the selection; everything is inserted from the right-click menu. */
   function onCanvasClick(): void {
     if (suppressClickRef.current) suppressClickRef.current = false
@@ -761,7 +783,9 @@ export function Canvas({
   const contentBottom = doc.objects.reduce((acc, o) => Math.max(acc, o.y + objectHeight(o)), 0)
   const contentRight = doc.objects.reduce((acc, o) => Math.max(acc, o.x + (o.width || 300)), 0)
   const sheetCount = Math.max(1, Math.ceil((contentBottom + paper.margins.bottom) / paper.height))
-  const canvasWidth = Math.max(paper.width, contentRight) + 160
+  // The gap left of the page is a margin outside .canvas, so every position on the page stays
+  // measured from the paper's corner, as it is saved and printed.
+  const { offset, canvasWidth } = canvasLayout({ viewWidth, paperWidth: paper.width, contentRight, zoom, alignLeft })
   const canvasHeight = sheetCount * paper.height + 160
   const sheets = Array.from({ length: sheetCount }, (_, i) => i)
   const showNumbers = doc.print?.footerSheetNumbers !== false
@@ -775,7 +799,7 @@ export function Canvas({
       }}
       onDrop={(e) => void dropFiles(e)}
     >
-      <div className="canvas-zoom" style={{ width: canvasWidth * zoom, height: canvasHeight * zoom }}>
+      <div className="canvas-zoom" style={{ width: canvasWidth * zoom, height: canvasHeight * zoom, marginLeft: offset }}>
       <div
         ref={canvasRef}
         className={`canvas${showGrid ? ' grid' : ''}${drawTool ? ' drawing' : ''}`}
