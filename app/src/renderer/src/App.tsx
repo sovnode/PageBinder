@@ -6,6 +6,7 @@ import { paperPixels } from './paper'
 import { ActiveEditorProvider, useActiveEditor } from './editorContext'
 import type { Editor } from '@tiptap/react'
 import { childrenOf, findNode, findSection, groupPath, firstSection, parentGroupRel, retitlePage } from './tree'
+import { isUnderRel, moveNavigation, pagesBySection, remapRelPrefix, sectionOfPage, withMovedContents } from '@shared/treePaths'
 import { withTitleFromText } from '@shared/pageTitle'
 import { Welcome } from './components/Welcome'
 import { NotebookPropertiesDialog } from './components/NotebookPropertiesDialog'
@@ -75,6 +76,9 @@ export function App(): JSX.Element {
   const [groupRel, setGroupRel] = useState('')
   const [sectionRel, setSectionRel] = useState<string | null>(null)
   const [page, setPage] = useState<PageState | null>(null)
+  /** The breadcrumb level and open section as last drawn, for work that outlives a render. */
+  const navRef = useRef({ groupRel, sectionRel })
+  navRef.current = { groupRel, sectionRel }
   const [saveStatus, setSaveStatus] = useState<SaveStatus>('saved')
   const [pageSetupOpen, setPageSetupOpen] = useState(false)
   const [previewUrl, setPreviewUrl] = useState<string | null>(null)
@@ -120,7 +124,9 @@ export function App(): JSX.Element {
   const activeEditorRef = useRef<Editor | null>(null)
   // Undo history for everything outside a text box: object operations on a page
   // (a snapshot of that page) and notebook operations (create, delete, move, copy a page).
-  type NotebookEntry = { kind: 'notebook'; label: string; pageRel: string; undo: (self: NotebookEntry) => Promise<void>; redo: (self: NotebookEntry) => Promise<void> }
+  // `remap` moves the paths an entry keeps for itself (sections pages came from or went to) when a
+  // section or group holding them is renamed or moved; `pageRel` is moved for every entry.
+  type NotebookEntry = { kind: 'notebook'; label: string; pageRel: string; undo: (self: NotebookEntry) => Promise<void>; redo: (self: NotebookEntry) => Promise<void>; remap?: (fix: (rel: string) => string) => void }
   type HistoryEntry = { kind: 'objects'; pageRel: string; doc: PageDoc } | NotebookEntry
   const undoStack = useRef<HistoryEntry[]>([])
   const redoStack = useRef<HistoryEntry[]>([])
@@ -147,6 +153,27 @@ export function App(): JSX.Element {
     setRenamingRel((r) => (r === from ? to : r))
     if (freshPageRel.current === from) freshPageRel.current = to
     setCopiedPages((c) => (c && c.root === treeRef.current?.root && c.pages.some((p) => p.relPath === from) ? { ...c, pages: c.pages.map((p) => (p.relPath === from ? { ...p, relPath: to } : p)) } : c))
+  }
+  /**
+   * A section or group was renamed or moved from `from` to `to`, and every path inside it with it:
+   * undo, the naming box, and the page and object clipboards follow (the main process follows
+   * pages that moved by themselves, not pages whose section or group moved).
+   */
+  const followMovedContainer = (from: string, to: string): void => {
+    if (!from || from === to) return
+    const fix = (rel: string): string => remapRelPrefix(rel, from, to)
+    for (const stack of [undoStack.current, redoStack.current]) {
+      for (const e of stack) {
+        e.pageRel = fix(e.pageRel)
+        if (e.kind === 'notebook') e.remap?.(fix)
+      }
+    }
+    setRenamingRel((r) => (r ? fix(r) : r))
+    if (freshPageRel.current) freshPageRel.current = fix(freshPageRel.current)
+    const root = treeRef.current?.root
+    setCopiedPages((c) => (c && c.root === root && c.pages.some((p) => isUnderRel(p.relPath, from)) ? { ...c, pages: c.pages.map((p) => ({ ...p, relPath: fix(p.relPath) })) } : c))
+    const clip = objectClipboard.current
+    if (clip && clip.fromRoot === root) clip.fromRel = fix(clip.fromRel)
   }
 
   // Errors from the main process arrive as "Error invoking remote method 'x': Error: message".
@@ -373,6 +400,20 @@ export function App(): JSX.Element {
     [savePage, reloadTree]
   )
 
+  /**
+   * Open a page wherever it is in the notebook: the tabs and breadcrumb move to its section first, as
+   * a search hit does. Unlike opening its section, this opens that page, not the section's first.
+   */
+  const goToPage = useCallback(
+    async (rel: string): Promise<void> => {
+      const sec = sectionOfPage(rel)
+      setGroupRel(parentGroupRel(sec))
+      setSectionRel(sec)
+      await openPage(rel)
+    },
+    [openPage]
+  )
+
   const selectSection = useCallback(
     async (t: NotebookTree, rel: string | null): Promise<void> => {
       setSearch(null)
@@ -539,6 +580,10 @@ export function App(): JSX.Element {
         }
         current = back
         if (last) await showPage(last, back[back.length - 1] ?? null)
+      },
+      remap: (fix) => {
+        current = current.map(fix)
+        recycled = recycled.map((r) => ({ ...r, section: fix(r.section) }))
       }
     })
   }
@@ -605,9 +650,35 @@ export function App(): JSX.Element {
       }
     })
 
+  /**
+   * A section or group (`before`, as the tree listed it) is now at `to`, renamed or moved, and the
+   * main process replied with `returned`. Show it with its contents, and when it holds the open
+   * section, the breadcrumb level, or the open page, follow it there: the page stays open, reloaded
+   * from its new folder (any change made meanwhile is saved there first). Returns the tree shown.
+   */
+  const followContainer = async (before: TreeChild, to: string, returned: NotebookTree): Promise<NotebookTree> => {
+    const from = before.relPath
+    const shown = withMovedContents(returned, before, to)
+    setTree(shown)
+    if (from === to) return shown
+    followMovedContainer(from, to)
+    const p = pageRef.current
+    const was = { ...navRef.current, pageRel: p?.relPath ?? null }
+    const now = moveNavigation(was, from, to)
+    if (now.groupRel !== was.groupRel) setGroupRel(now.groupRel)
+    if (now.sectionRel !== was.sectionRel) setSectionRel(now.sectionRel)
+    if (p && now.pageRel && now.pageRel !== p.relPath) {
+      const moved = { ...p, relPath: now.pageRel }
+      pageRef.current = moved
+      setPage((cur) => (cur && cur.relPath === p.relPath ? { ...cur, relPath: moved.relPath } : cur))
+      await openPage(now.pageRel)
+    }
+    return shown
+  }
+
   const renameNode = (rel: string): void => {
     if (!tree) return
-    const node = childrenOf(tree, groupRel).find((c) => c.relPath === rel)
+    const node = findNode(tree.children, rel)
     if (!node) return
     setDialog({
       kind: 'name',
@@ -619,13 +690,11 @@ export function App(): JSX.Element {
         void (async () => {
           try {
             await savePage()
+            clearTimers()
+            // The node as listed now, with everything in it, to show until the main process has it all.
+            const before = (treeRef.current && findNode(treeRef.current.children, rel)) || node
             const { rel: newRel, tree: t } = await window.pagebinder.section.rename(rel, name)
-            setTree(t)
-            if (node.kind === 'section' && sectionRel === rel) await selectSection(t, newRel)
-            else if (node.kind === 'section' && sectionRel) {
-              // The current page path may have changed if it lives under the renamed node.
-              await selectSection(t, sectionRel)
-            }
+            await followContainer(before, newRel, t)
           } catch (err) {
             fail(err)
           }
@@ -651,11 +720,15 @@ export function App(): JSX.Element {
     }
   }
 
-  /** Mark pages of the open section inactive (grey, at the end of the list) or active again. */
+  /**
+   * Mark pages inactive (grey, at the end of their section's list) or active again. Each section
+   * keeps the marks for its own pages, so the pages are sent section by section.
+   */
   const setPagesInactive = async (pages: PageRef[], inactive: boolean): Promise<void> => {
-    if (!sectionRel) return
     try {
-      setTree(await window.pagebinder.page.setInactive(sectionRel, pages.map((p) => p.id), inactive))
+      let t: NotebookTree | null = null
+      for (const [sec, list] of pagesBySection(pages)) t = await window.pagebinder.page.setInactive(sec, list.map((p) => p.id), inactive)
+      if (t) setTree(t)
     } catch (err) {
       fail(err)
     }
@@ -675,13 +748,15 @@ export function App(): JSX.Element {
   const freshPageRel = useRef<string | null>(null)
   /** Bumped to redraw the canvas from the page file, when the program itself changed text boxes' text. */
   const [canvasEpoch, setCanvasEpoch] = useState(0)
-  const addPage = useCallback(async (): Promise<void> => {
-    if (!sectionRel) return
+  /** A new page in `target` (the open section when not given), opened for naming. */
+  const addPage = useCallback(async (target?: string): Promise<void> => {
+    const sec = target ?? sectionRel
+    if (!sec) return
     try {
       await savePage()
-      const { relPath, tree: t, followsText } = await window.pagebinder.page.create(sectionRel, templateModeRef.current ? 'New template' : undefined, templateModeRef.current ? {} : { titleBlock: true })
+      const { relPath, tree: t, followsText } = await window.pagebinder.page.create(sec, templateModeRef.current ? 'New template' : undefined, templateModeRef.current ? {} : { titleBlock: true })
       setTree(t)
-      await openPage(relPath)
+      await goToPage(relPath)
       // A page from the section's default template is named after its first line of text: no naming step.
       if (!followsText) {
         freshPageRel.current = relPath
@@ -692,7 +767,7 @@ export function App(): JSX.Element {
       fail(err)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [openPage, savePage, sectionRel])
+  }, [goToPage, savePage, sectionRel])
 
   const renamePage = async (rel: string, title: string): Promise<void> => {
     setRenamingRel(null)
@@ -733,7 +808,7 @@ export function App(): JSX.Element {
               clearTimers()
               setPage(null)
             }
-            const section = target.relPath.slice(0, target.relPath.lastIndexOf('/'))
+            let section = target.relPath.slice(0, target.relPath.lastIndexOf('/'))
             const r = await window.pagebinder.page.delete(target.relPath)
             setTree(r.tree)
             if (pageRef.current === null) await selectSection(r.tree, sectionRel)
@@ -755,6 +830,9 @@ export function App(): JSX.Element {
                 const again = await window.pagebinder.page.delete(self.pageRel)
                 recycled = again.name
                 await showPage(again.tree, null, section)
+              },
+              remap: (fix) => {
+                section = fix(section)
               }
             })
           } catch (err) {
@@ -884,12 +962,14 @@ export function App(): JSX.Element {
     [savePage]
   )
 
-  const pastePage = useCallback(async (): Promise<void> => {
+  /** Paste the copied or cut pages into `target` (the open section when not given). */
+  const pastePage = useCallback(async (target?: string): Promise<void> => {
     const clip = copiedPages
-    if (!clip || !sectionRel) return
+    const dest = target ?? sectionRel
+    if (!clip || !dest) return
     const here = clip.root === treeRef.current?.root
     if (clip.cut) {
-      if (here) await pasteCutPages(clip.pages, sectionRel)
+      if (here) await pasteCutPages(clip.pages, dest)
       return
     }
     try {
@@ -897,18 +977,18 @@ export function App(): JSX.Element {
       const made: string[] = []
       let t: NotebookTree | null = null
       for (const p of clip.pages) {
-        const r = await window.pagebinder.move.copyPage(p.relPath, sectionRel, here ? undefined : clip.root)
+        const r = await window.pagebinder.move.copyPage(p.relPath, dest, here ? undefined : clip.root)
         made.push(r.rel)
         t = r.tree
       }
       if (t) setTree(t)
-      if (made.length) await openPage(made[made.length - 1]!)
+      if (made.length) await goToPage(made[made.length - 1]!)
       recordCreateMany(made, made.length === 1 ? 'paste page' : `paste ${made.length} pages`)
     } catch (err) {
       fail(err)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [copiedPages, sectionRel, savePage, openPage])
+  }, [copiedPages, sectionRel, savePage, goToPage])
 
   /**
    * Paste pages that were cut: they move into `target` (pages already there stay put), keeping their
@@ -933,7 +1013,8 @@ export function App(): JSX.Element {
       setCopiedPages(null)
       if (t) setTree(t)
       if (!moved.length) return
-      await openPage(moved[moved.length - 1]!.rel)
+      await goToPage(moved[moved.length - 1]!.rel)
+      let dest = target
       const moveAll = async (to: (m: { rel: string; from: string }) => string): Promise<void> => {
         const next: { rel: string; from: string }[] = []
         let tree2: NotebookTree | null = null
@@ -954,7 +1035,11 @@ export function App(): JSX.Element {
         label: moved.length === 1 ? 'move page' : `move ${moved.length} pages`,
         pageRel: moved[0]!.rel,
         undo: () => moveAll((m) => m.from),
-        redo: () => moveAll(() => target)
+        redo: () => moveAll(() => dest),
+        remap: (fix) => {
+          moved = moved.map((m) => ({ rel: fix(m.rel), from: fix(m.from) }))
+          dest = fix(dest)
+        }
       })
     } catch (err) {
       fail(err)
@@ -1018,6 +1103,10 @@ export function App(): JSX.Element {
                   t = again.tree
                 }
                 if (t) await showPage(t, null, current[0]!.slice(0, current[0]!.lastIndexOf('/')))
+              },
+              remap: (fix) => {
+                current = current.map(fix)
+                recycled = recycled.map((r) => ({ ...r, section: fix(r.section) }))
               }
             })
           } catch (err) {
@@ -1087,13 +1176,15 @@ export function App(): JSX.Element {
 
   /* ---------- templates, move and copy ---------- */
 
-  const addPageFromTemplate = async (ref: string): Promise<void> => {
-    if (!sectionRel) return
+  /** A new page from a template in `target` (the open section when not given). */
+  const addPageFromTemplate = async (ref: string, target?: string): Promise<void> => {
+    const sec = target ?? sectionRel
+    if (!sec) return
     try {
       await savePage()
-      const { relPath, tree: t, followsText } = await window.pagebinder.template.createPage(sectionRel, ref)
+      const { relPath, tree: t, followsText } = await window.pagebinder.template.createPage(sec, ref)
       setTree(t)
-      await openPage(relPath)
+      await goToPage(relPath)
       // Named after its first line of text, the page needs no naming step; a template with no text does.
       if (!followsText) setRenamingRel(relPath)
       recordCreate(relPath, 'new page from template')
@@ -1119,12 +1210,11 @@ export function App(): JSX.Element {
         clearTimers()
         setPage(null)
       }
-      const fromSection = pageRel.slice(0, pageRel.lastIndexOf('/'))
+      let fromSection = pageRel.slice(0, pageRel.lastIndexOf('/'))
+      let toSection = targetSectionRel
       const { rel, tree: t } = copy ? await window.pagebinder.move.copyPage(pageRel, targetSectionRel) : await window.pagebinder.move.page(pageRel, targetSectionRel)
       setTree(t)
-      setGroupRel(parentGroupRel(targetSectionRel))
-      setSectionRel(targetSectionRel)
-      await openPage(rel)
+      await goToPage(rel)
       if (copy) recordCreate(rel, 'copy page')
       else {
         pushHistory({
@@ -1145,9 +1235,13 @@ export function App(): JSX.Element {
               clearTimers()
               setPage(null)
             }
-            const again = await window.pagebinder.move.page(self.pageRel, targetSectionRel)
+            const again = await window.pagebinder.move.page(self.pageRel, toSection)
             self.pageRel = again.rel
             await showPage(again.tree, again.rel)
+          },
+          remap: (fix) => {
+            fromSection = fix(fromSection)
+            toSection = fix(toSection)
           }
         })
       }
@@ -1156,17 +1250,36 @@ export function App(): JSX.Element {
     }
   }
 
+  /**
+   * Move or copy a section or group into a group, or into the notebook itself. A move that takes the
+   * open page with it keeps that page open in its new place. Otherwise the window shows the moved or
+   * copied section or group, on its first page.
+   */
   const moveContainerTo = async (node: TreeChild, targetContainerRel: string, copy: boolean): Promise<void> => {
     try {
       await savePage()
       clearTimers()
-      setPage(null)
-      const { rel, tree: t } = copy ? await window.pagebinder.move.copyContainer(node.relPath, targetContainerRel) : await window.pagebinder.move.container(node.relPath, targetContainerRel)
-      setTree(t)
-      if (node.kind === 'section') {
-        setGroupRel(targetContainerRel)
-        await selectSection(t, rel)
-      } else await navigateGroup(t, rel)
+      // The node as listed now, with everything in it, to show until the main process has it all.
+      const before = (treeRef.current && findNode(treeRef.current.children, node.relPath)) || node
+      const show = async (t: NotebookTree, rel: string): Promise<void> => {
+        if (node.kind === 'section') {
+          setGroupRel(parentGroupRel(rel))
+          await selectSection(t, rel)
+        } else await navigateGroup(t, rel)
+      }
+      if (copy) {
+        const { rel, tree: t } = await window.pagebinder.move.copyContainer(node.relPath, targetContainerRel)
+        // The copy's pages have new IDs, which only the background folder check reads: until it
+        // reports, the copy is listed with its sections and groups but no pages, and the page to open
+        // is found from the original, whose folders the copy repeats.
+        setTree(withMovedContents(t, before, rel, { pages: false }))
+        await show(withMovedContents(t, before, rel), rel)
+        return
+      }
+      const holdsOpen = [navRef.current.groupRel, navRef.current.sectionRel, pageRef.current?.relPath].some((r) => !!r && isUnderRel(r, node.relPath))
+      const { rel, tree: t } = await window.pagebinder.move.container(node.relPath, targetContainerRel)
+      const shown = await followContainer(before, rel, t)
+      if (!holdsOpen) await show(shown, rel)
     } catch (err) {
       fail(err)
     }

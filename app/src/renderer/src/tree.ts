@@ -41,10 +41,7 @@ export function groupPath(tree: NotebookTree, groupRel: string): GroupNode[] {
   return path
 }
 
-export function parentGroupRel(groupRel: string): string {
-  const i = groupRel.lastIndexOf('/')
-  return i < 0 ? '' : groupRel.slice(0, i)
-}
+export { parentGroupRel } from '@shared/treePaths'
 
 export function firstSection(children: TreeChild[]): SectionNode | undefined {
   return children.find((c): c is SectionNode => c.kind === 'section')
