@@ -16,6 +16,16 @@ let folder: string | undefined
 let current: ViewSettings = { ...DEFAULT_VIEW_SETTINGS }
 // Writes run one at a time, in order, so the file always ends with the latest settings.
 let writing: Promise<void> = Promise.resolve()
+let pending = 0
+
+/** Writes of a changed setting still under way; quitting waits for them (see index.ts), as for recent.ts. */
+export function viewSettingsWritesPending(): boolean {
+  return pending > 0
+}
+
+export function whenViewSettingsWritten(): Promise<void> {
+  return writing
+}
 
 /**
  * Read the settings once at start, before the menu is built. A missing or damaged file, or a value
@@ -53,6 +63,7 @@ export function changeViewSetting(key: keyof ViewSettings, value: boolean): Prom
   current = { ...current, [key]: value }
   const settings = viewSettings()
   const dir = folder
+  pending += 1
   writing = writing
     .then(async () => {
       if (!dir) return
@@ -60,5 +71,8 @@ export function changeViewSetting(key: keyof ViewSettings, value: boolean): Prom
       await atomicWriteFile(join(dir, VIEW_SETTINGS_FILE), JSON.stringify(settings, null, 2))
     })
     .catch(() => undefined)
+    .finally(() => {
+      pending -= 1
+    })
   return writing.then(() => settings)
 }

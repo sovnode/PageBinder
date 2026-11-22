@@ -5,7 +5,7 @@ import { registerIpc, closeCurrentNotebookSync } from './ipc'
 import { recentWritesPending, whenRecentWritten } from './recent'
 import { registerScheme, registerProtocolHandler } from './protocol'
 import { chooseSettingsFolder, decideFirstRun, earlierSettings, firstRunQuestion, readInstallRecord, setAsideEarlierSettings, writeInstallRecord } from './settingsFolder'
-import { changeViewSetting, loadViewSettings, viewSettings } from './viewSettings'
+import { changeViewSetting, loadViewSettings, viewSettings, viewSettingsWritesPending, whenViewSettingsWritten } from './viewSettings'
 import { appWindow } from './windows'
 import type { ViewSettings } from '../shared/types'
 
@@ -303,11 +303,12 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', (e) => {
-  // The page last opened is remembered in the background; let that finish, so the next start
-  // reopens it even when PageBinder is quit straight after changing pages.
-  if (recentWritesPending()) {
+  // The page last opened, and a View setting just changed, are written in the background; let that
+  // finish, so the next start reopens that page and keeps the setting even when PageBinder is quit
+  // straight after.
+  if (recentWritesPending() || viewSettingsWritesPending()) {
     e.preventDefault()
-    void whenRecentWritten().finally(() => app.quit())
+    void Promise.all([whenRecentWritten(), whenViewSettingsWritten()]).finally(() => app.quit())
     return
   }
   closeCurrentNotebookSync()

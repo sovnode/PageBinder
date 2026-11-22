@@ -1,7 +1,7 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { promises as fs } from 'node:fs'
 import { join } from 'node:path'
-import { changeViewSetting, loadViewSettings, viewSettings, VIEW_SETTINGS_FILE } from '../src/main/viewSettings'
+import { changeViewSetting, loadViewSettings, viewSettings, viewSettingsWritesPending, whenViewSettingsWritten, VIEW_SETTINGS_FILE } from '../src/main/viewSettings'
 import { DEFAULT_VIEW_SETTINGS } from '../src/shared/types'
 import { tempDir, removeDir } from './helpers'
 
@@ -61,6 +61,17 @@ describe('view settings: changing', () => {
     void changeViewSetting('groupsInPageList', true)
     await changeViewSetting('alignPageLeft', false)
     expect(JSON.parse(await fs.readFile(file(), 'utf8'))).toEqual({ alignPageLeft: false, groupsInPageList: true })
+  })
+
+  it('says while a change is still being written, so quitting can wait for it', async () => {
+    loadViewSettings(dir)
+    expect(viewSettingsWritesPending()).toBe(false)
+    void changeViewSetting('alignPageLeft', true)
+    void changeViewSetting('groupsInPageList', true)
+    expect(viewSettingsWritesPending()).toBe(true)
+    await whenViewSettingsWritten()
+    expect(viewSettingsWritesPending()).toBe(false)
+    expect(JSON.parse(await fs.readFile(file(), 'utf8'))).toEqual({ alignPageLeft: true, groupsInPageList: true })
   })
 
   it('makes the settings folder when it is not there yet', async () => {

@@ -90,13 +90,16 @@ async function onTop(page: Page, selector: string, x: number, y: number): Promis
 
 /**
  * Where the page sits. `off`: the paper's centre less the centre of the scroll area's content box;
- * `left`: the page area's left edge less that content box's; both in window pixels. `margin`: the gap
- * set left of the page area. `view` and `paper`: the content box's and the paper's widths on screen.
- * `canvasWidth`: the page area's width in page pixels. `sideways`: the scroll area scrolls sideways.
+ * `left`: the page area's left edge less that content box's; `paperAt`: the paper's left edge less
+ * the page area's (positions on the page are measured from the page area's corner); all in window
+ * pixels. `margin`: the gap set left of the page area. `view` and `paper`: the content box's and the
+ * paper's widths on screen. `canvasWidth`: the page area's width in page pixels. `sideways`: the
+ * scroll area scrolls sideways.
  */
 interface Placement {
   off: number
   left: number
+  paperAt: number
   margin: string
   view: number
   paper: number
@@ -114,6 +117,7 @@ async function placement(page: Page): Promise<Placement> {
     return {
       off: Math.round((paper.left + paper.width / 2 - (contentLeft + view / 2)) * 10) / 10,
       left: Math.round((canvas.getBoundingClientRect().left - contentLeft) * 10) / 10,
+      paperAt: Math.round((paper.left - canvas.getBoundingClientRect().left) * 10) / 10,
       margin: getComputedStyle(document.querySelector('.canvas-zoom')!).marginLeft,
       view,
       paper: paper.width,
@@ -135,6 +139,14 @@ async function placementWhen(page: Page, ok: (p: Placement) => boolean): Promise
 
 /** Centred: the paper's centre within 2 px of the scroll area's, wherever the paper fits beside the page list. */
 const centred = (p: Placement): boolean => (p.view >= p.paper ? Math.abs(p.off) <= 2 : p.margin === '0px')
+/**
+ * Centred with no sideways scroll bar, where there is room for a gap beside the paper. Where there is
+ * none (the paper wider than the space beside the page list, as on GitHub's 1024 px macOS window),
+ * the page is at the left with the 160 px beside it, and scrolls sideways as in 1.2.5.
+ */
+const centredInView = (p: Placement): boolean => centred(p) && (p.margin === '0px' || !p.sideways)
+/** Wide enough to tell a centred page from one at the left: the paper fits with a gap beside it. */
+const roomy = (p: Placement): boolean => p.view > p.paper + 2
 /** At the left, as in 1.2.5: no gap, the page area starting at the scroll area's padding. */
 const atLeft = (p: Placement): boolean => p.margin === '0px' && Math.abs(p.left) <= 0.5
 
@@ -223,7 +235,27 @@ async function main(): Promise<void> {
     await page.waitForSelector('.fullscreen-bar', { state: 'detached', timeout: 8000 })
     step('entering full screen shows a reminder that F11 or the top edge leads out, which goes by itself')
 
-    // The pointer at the top edge brings the bar; it stays while the pointer is on it and goes when it leaves.
+    // A quick move that touches the top edge on its way to the toolbar does not bring the bar over it,
+    // not even for a moment (the page notes any bar that appears).
+    await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      w['__barSeen'] = false
+      const watch = new MutationObserver(() => {
+        if (document.querySelector('.fullscreen-bar')) w['__barSeen'] = true
+      })
+      watch.observe(document.body, { childList: true, subtree: true })
+      w['__barWatch'] = watch
+    })
+    await page.mouse.move(300, 0)
+    await page.mouse.move(300, 400)
+    await page.waitForTimeout(700)
+    const barSeen = await page.evaluate(() => {
+      const w = window as unknown as Record<string, unknown>
+      ;(w['__barWatch'] as MutationObserver).disconnect()
+      return w['__barSeen'] === true
+    })
+    assert(!barSeen, 'a quick pass over the top edge does not bring the bar')
+    // The pointer resting at the top edge brings the bar; it stays while the pointer is on it and goes when it leaves.
     await page.mouse.move(300, 0)
     await barShown(page, false, 3000)
     const bar = (await page.locator('.fullscreen-bar').boundingBox())!
@@ -233,6 +265,13 @@ async function main(): Promise<void> {
     assert((await page.locator('.fullscreen-bar').count()) === 1, 'the bar stays while the pointer is on it')
     await page.mouse.move(bar.x + bar.width / 2, 400)
     await page.waitForSelector('.fullscreen-bar', { state: 'detached', timeout: 3000 })
+    // The pointer can reach the edge far from the bar: leaving the edge, it gets longer to reach the bar.
+    await page.mouse.move(40, 0)
+    await barShown(page, false, 3000)
+    await page.mouse.move(40, 200)
+    await page.waitForTimeout(600)
+    assert((await page.locator('.fullscreen-bar').count()) === 1, 'the bar waits a moment for the pointer to come from the far end of the edge')
+    await page.waitForSelector('.fullscreen-bar', { state: 'detached', timeout: 3000 })
     // Dragging to the top edge with the button held (moving an object, say) does not bring it.
     await page.mouse.move(300, 400)
     await page.mouse.down()
@@ -241,7 +280,7 @@ async function main(): Promise<void> {
     await page.waitForTimeout(500)
     assert((await page.locator('.fullscreen-bar').count()) === 0, 'a drag to the top edge does not bring the bar')
     await page.mouse.move(300, 400)
-    step('the pointer at the top edge brings the bar, which goes once the pointer leaves it, and a drag does not')
+    step('the pointer resting at the top edge brings the bar, which goes once the pointer leaves it; a quick pass or a drag does not')
 
     // Exit full screen leaves it, and the bar and edge strip go with it.
     await page.mouse.move(300, 0)
@@ -269,12 +308,14 @@ async function main(): Promise<void> {
   }
 
   // 3. The page is centred beside the page list wherever it fits, with no sideways scroll bar. The
-  //    gap is outside the page: what is put on the page is saved where it was put on the paper.
+  //    gap is outside the page: the paper stays at the page area's corner, and what is put on the
+  //    page is saved where it was put on the paper.
   await page.waitForSelector('.paper')
   const item0 = await alignItem(app)
   assert(item0?.label === 'Align Page Left' && item0.type === 'checkbox' && !item0.checked, `View > Align Page Left is an unticked checkbox (${JSON.stringify(item0)})`)
-  const at100 = await placementWhen(page, centred)
-  assert(centred(at100) && !at100.sideways, `the page is centred at 100%, with no sideways scroll bar (${JSON.stringify(at100)})`)
+  const at100 = await placementWhen(page, centredInView)
+  assert(centredInView(at100), `the page is centred at 100%, with no sideways scroll bar where the paper fits (${JSON.stringify(at100)})`)
+  assert(Math.abs(at100.paperAt) <= 0.5, `the paper is at the page area's corner, the gap outside it (${JSON.stringify(at100)})`)
   await page.locator('.canvas').click({ button: 'right', position: { x: 200, y: 300 } })
   await page.locator('.context-item', { hasText: /^Text box$/ }).click()
   await page.waitForTimeout(250)
@@ -282,18 +323,19 @@ async function main(): Promise<void> {
   await saveViaMenu(page)
   const put = (JSON.parse(await fs.readFile(pageFile('page.json'), 'utf8')) as PageDoc).objects.find((o) => o.kind === 'text' && JSON.stringify(o.content).includes('Put here'))
   assert(put && Math.abs(put.x - 200) <= 1 && Math.abs(put.y - 288) <= 1, `a text box put in at 200,300 on the paper is saved there (${put ? `${put.x},${put.y}` : 'not saved'})`)
+  // At 50% the paper fits beside the page list on every test window, GitHub's small macOS one too.
   await zoomTo(app, page, 0.5)
-  const at50 = await placementWhen(page, centred)
-  assert(at50.view >= at50.paper && centred(at50), `the page is centred at 50% (${JSON.stringify(at50)})`)
-  step(`the page is centred in the window (${at100.margin} to its left at 100%), also at 50%, and positions on it stay measured from the paper`)
+  const at50 = await placementWhen(page, centredInView)
+  assert(roomy(at50) && centredInView(at50) && Math.abs(at50.paperAt) <= 0.5, `the page is centred at 50%, the paper at the page area's corner (${JSON.stringify(at50)})`)
+  step(`the page is centred in the window (${at100.margin} to its left at 100%, ${at50.margin} at 50%), and positions on it stay measured from the paper`)
 
   // Zoomed in beyond the window, the page goes to the left with a sideways scroll bar, as before.
   await zoomTo(app, page, 2)
   const at200 = await placementWhen(page, (p) => p.margin === '0px' && p.sideways)
   assert(at200.margin === '0px' && at200.sideways, `at 200% the page is at the left and scrolls sideways (${JSON.stringify(at200)})`)
   await zoomTo(app, page, 1)
-  const back100 = await placementWhen(page, centred)
-  assert(centred(back100) && !back100.sideways, `back at 100% the page is centred again (${JSON.stringify(back100)})`)
+  const back100 = await placementWhen(page, centredInView)
+  assert(centredInView(back100), `back at 100% the page is centred again (${JSON.stringify(back100)})`)
   step('zoomed in beyond the window, the page goes to the left and scrolls sideways; zoomed back, it is centred again')
 
   // 4. View > Align Page Left puts the page back at the left, laid out exactly as in 1.2.5. It is a
@@ -310,20 +352,27 @@ async function main(): Promise<void> {
   await page.waitForTimeout(300)
   assert(json0.equals(await fs.readFile(pageFile('page.json'))) && html0.equals(await fs.readFile(pageFile('page.html'))), 'page.json and page.html are unchanged')
   assert((await page.locator('.save-status.unsaved, .save-status.saving').count()) === 0, 'nothing on the page waits to be saved')
+  // Where the paper does not fit at 100% (a small window), centred and left look the same there, so
+  // the page is also checked at 50%, where centred it would have a gap beside it.
+  await zoomTo(app, page, 0.5)
+  const left50 = await placementWhen(page, atLeft)
+  assert(roomy(left50) && atLeft(left50), `at 50% too the page is at the left, with no gap (${JSON.stringify(left50)})`)
   step('View > Align Page Left puts the page at the left as in 1.2.5, keeps it in view-settings.json, and leaves the page untouched')
 
-  // After a restart the menu is still ticked and the page still at the left; unticking it centres the page again.
+  // After a restart the menu is still ticked and the page still at the left; unticking it centres the
+  // page again. Both are checked at 50%, where the two differ on every test window.
   await app.close()
   const again = await launch(userData, root)
   assert((await alignItem(again.app))?.checked === true, 'View > Align Page Left is still ticked after a restart')
   await again.page.waitForSelector('.paper')
+  await zoomTo(again.app, again.page, 0.5)
   const leftAgain = await placementWhen(again.page, atLeft)
-  assert(atLeft(leftAgain), `after a restart the page is still at the left (${JSON.stringify(leftAgain)})`)
+  assert(roomy(leftAgain) && atLeft(leftAgain), `after a restart the page is still at the left (${JSON.stringify(leftAgain)})`)
   await clickAlignLeft(again.app)
   assert(await savedAlignLeft(userData, false), 'view-settings.json says alignPageLeft false again')
   assert((await alignItem(again.app))?.checked === false, 'View > Align Page Left is unticked')
-  const centredAgain = await placementWhen(again.page, centred)
-  assert(centred(centredAgain), `unticked, the page is centred again (${JSON.stringify(centredAgain)})`)
+  const centredAgain = await placementWhen(again.page, centredInView)
+  assert(roomy(centredAgain) && centredInView(centredAgain) && centredAgain.margin !== '0px', `unticked, the page is centred again (${JSON.stringify(centredAgain)})`)
   step('Align Page Left is remembered after a restart, and unticking it centres the page again')
 
   await again.app.close()
