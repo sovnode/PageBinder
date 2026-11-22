@@ -1,7 +1,8 @@
 /// <reference lib="dom" />
 /**
- * The View menu through the real Electron window: full screen and the bar that leaves it, and the
- * page centred in the window or aligned left. This suite has its own settings folder, because the
+ * The View menu through the real Electron window: full screen and the bar that leaves it, the page
+ * centred in the window or aligned left, and section groups in the page list. This suite has its own
+ * settings folder, because the
  * View menu's settings are kept there (view-settings.json) and must not reach the suites that share one.
  *   npx tsx scripts/e2e-view.ts
  */

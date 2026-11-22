@@ -12,7 +12,7 @@ Everything stays on your own computer or your own network drive. PageBinder has 
 - To see the section groups and sections in that list too, choose View > Show Groups in Page List. The page list then shows the whole notebook. Click a section group or a section to fold or unfold it; several groups can be open at once, so the pages of two groups can be seen together. Clicking a page opens it wherever it is, and the tabs follow it. Which groups are open is remembered for each notebook on this computer. Untick the option to go back to the usual page list.
 - A section, section group, or page you no longer use can be marked **inactive**: right-click it and choose Mark inactive. It turns grey and moves to the end of its list, but still opens, prints, and turns up in searches as before. Choose Mark active to bring it back.
 
-A page is a blank canvas. Click anywhere to start a text box, and place text boxes, tables, pictures, shapes, and attached files wherever you want them. The page grows as far as you place things.
+A page is a blank canvas. Right-click anywhere to add a text box, table, picture, shape, or attached file at that spot, and place them wherever you want them. The page grows as far as you place things.
 
 The page sits in the middle of the window. To keep it at the left instead, choose View > Align Page Left; this is remembered on this computer and changes nothing on the page itself. View > Toggle Full Screen gives the page the whole screen. On Windows, full screen hides the menu bar: rest the pointer at the very top of the screen and click Exit full screen, or press F11 again.
 
