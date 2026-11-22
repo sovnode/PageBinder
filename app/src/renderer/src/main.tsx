@@ -2,6 +2,7 @@ import React from 'react'
 import { createRoot } from 'react-dom/client'
 import { App } from './App'
 import { ErrorBoundary } from './components/ErrorBoundary'
+import { FullScreenBar } from './components/FullScreenBar'
 import './styles.css'
 import { docCss } from '@shared/render/docCss'
 
@@ -17,5 +18,7 @@ createRoot(document.getElementById('root')!).render(
     <ErrorBoundary>
       <App />
     </ErrorBoundary>
+    {/* Outside the ErrorBoundary, so a window in full screen keeps its way out even after a crash. */}
+    <FullScreenBar />
   </React.StrictMode>
 )

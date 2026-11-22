@@ -215,6 +215,14 @@ input { font: inherit; color: inherit; }
 .swatch { width: 18px; height: 18px; border-radius: 50%; border: 2px solid transparent; padding: 0; }
 .swatch.current { border-color: var(--text); }
 
+/* ---------- full screen (FullScreenBar.tsx) ---------- */
+/* The edge strip is 4 px tall, less than the toolbar's 5 px top padding, so it covers no control. The
+   strip and the bar sit above dialogs (50) and menus (60), so the way out of full screen is never hidden. */
+.fullscreen-edge { position: fixed; top: 0; left: 0; right: 0; height: 4px; z-index: 70; -webkit-app-region: no-drag; }
+.fullscreen-bar { position: fixed; top: 0; left: 50%; transform: translateX(-50%); z-index: 71; display: flex; align-items: center; gap: 10px; padding: 6px 10px 6px 14px; white-space: nowrap; background: var(--surface); border: 1px solid var(--border-strong); border-top: none; border-radius: 0 0 8px 8px; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15); -webkit-app-region: no-drag; animation: fullscreen-bar-in 0.15s ease-out; }
+.fullscreen-hint { color: var(--text-2); }
+@keyframes fullscreen-bar-in { from { transform: translate(-50%, -100%); } to { transform: translate(-50%, 0); } }
+
 /* ---------- search ---------- */
 .breadcrumb { position: relative; }
 .crumb-counts { margin-right: 10px; }

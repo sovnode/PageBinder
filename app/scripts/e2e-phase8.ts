@@ -233,8 +233,8 @@ async function main(): Promise<void> {
   await page.locator('.search-bar button', { hasText: 'Done' }).click()
   step('a PDF attachment becomes a printout of its pages, and the printout text is searchable while the plain attachment is not')
 
-  // 7. One full-screen item, the native role (on macOS AppKit itself titles it Enter or Exit Full
-  //    Screen, so the label can no longer lag the window), and the window still toggles.
+  // 7. One full-screen item, the app's own Toggle Full Screen (F11 on Windows, Ctrl+Cmd+F on macOS),
+  //    and the window still toggles. The bar that leaves full screen is checked in e2e-view.ts.
   const fs7 = await app.evaluate(async ({ BrowserWindow, Menu }) => {
     const win = BrowserWindow.getAllWindows()[0]!
     const items = Menu.getApplicationMenu()!.items.flatMap((i) => i.submenu?.items ?? []).filter((i) => /Full Screen/i.test(i.label) || i.role === 'togglefullscreen')

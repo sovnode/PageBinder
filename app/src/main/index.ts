@@ -5,6 +5,9 @@ import { registerIpc, closeCurrentNotebookSync } from './ipc'
 import { recentWritesPending, whenRecentWritten } from './recent'
 import { registerScheme, registerProtocolHandler } from './protocol'
 import { chooseSettingsFolder, decideFirstRun, earlierSettings, firstRunQuestion, readInstallRecord, setAsideEarlierSettings, writeInstallRecord } from './settingsFolder'
+import { changeViewSetting, loadViewSettings, viewSettings } from './viewSettings'
+import { appWindow } from './windows'
+import type { ViewSettings } from '../shared/types'
 
 registerScheme()
 
@@ -94,6 +97,15 @@ function createWindow(): BrowserWindow {
     }
   })
   win.once('ready-to-show', () => win.show())
+  // In full screen Electron hides the menu bar on Windows and Linux, and Windows shows no title bar,
+  // so the page offers its own way out (FullScreenBar.tsx) and must hear when full screen starts and
+  // ends. The state is sent as a literal: on Windows isFullScreen() is still false inside
+  // 'enter-full-screen'.
+  const tellFullScreen = (on: boolean): void => {
+    if (!win.webContents.isDestroyed()) win.webContents.send('window:fullScreen', on)
+  }
+  win.on('enter-full-screen', () => tellFullScreen(true))
+  win.on('leave-full-screen', () => tellFullScreen(false))
   // Test seam: automated runs (PAGEBINDER_OPEN) keep their window on the second display so the
   // main one stays free; PAGEBINDER_TEST_DISPLAY=1 or 2 overrides.
   const testDisplay = process.env['PAGEBINDER_TEST_DISPLAY'] ?? (process.env['PAGEBINDER_OPEN'] ? '2' : '')
@@ -134,6 +146,20 @@ function createWindow(): BrowserWindow {
 
 function send(channel: string): void {
   BrowserWindow.getFocusedWindow()?.webContents.send(channel)
+}
+
+/**
+ * Change a View setting kept on this computer: remember it, keep its menu checkbox (id = the
+ * setting's name) in step, and tell every window. A checkbox's click handler calls this with
+ * `item.checked`, which Electron has already flipped. Nothing here needs a focused window, which a
+ * menu click does not always have.
+ */
+function setViewSetting(key: keyof ViewSettings, value: boolean): void {
+  void changeViewSetting(key, value)
+  const item = Menu.getApplicationMenu()?.getMenuItemById(key)
+  if (item) item.checked = value
+  const settings = viewSettings()
+  for (const win of BrowserWindow.getAllWindows()) if (!win.webContents.isDestroyed()) win.webContents.send('view:changed', settings)
 }
 
 function buildMenu(): void {
@@ -212,10 +238,11 @@ function buildMenu(): void {
         { label: 'Toggle Grid', accelerator: 'CmdOrCtrl+Shift+G', click: () => send('menu:toggleGrid') },
         { type: 'separator' },
         {
+          id: 'toggleFullScreen',
           label: 'Toggle Full Screen',
           accelerator: isMac ? 'Ctrl+Cmd+F' : 'F11',
           click: () => {
-            const win = BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
+            const win = appWindow()
             win?.setFullScreen(!win.isFullScreen())
           }
         },
@@ -254,6 +281,8 @@ app.whenReady().then(async () => {
   } catch {
     /* the app works without its settings files; never block startup on them */
   }
+  // After the settings are kept or set aside, and before the menu, whose checkboxes show them.
+  loadViewSettings(app.getPath('userData'))
   registerIpc()
   registerProtocolHandler()
   buildMenu()

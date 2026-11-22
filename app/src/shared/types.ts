@@ -323,6 +323,21 @@ export interface HistoryEntry {
   size: number
 }
 
+/* ---------- View settings ---------- */
+
+/**
+ * The View menu's checkboxes. They belong to this computer, not to a notebook: they are kept in the
+ * settings folder (view-settings.json, see main/viewSettings.ts) and never written into a notebook.
+ */
+export interface ViewSettings {
+  /** The page sits at the left of the canvas, as it did before 1.2.6, instead of in the middle. */
+  alignPageLeft: boolean
+  /** The page list shows the section groups and sections of the whole notebook. */
+  groupsInPageList: boolean
+}
+
+export const DEFAULT_VIEW_SETTINGS: ViewSettings = { alignPageLeft: false, groupsInPageList: false }
+
 export const SECTION_COLORS = [
   '#1D9E75', '#D85A30', '#D4537E', '#EF9F27', '#7F77DD', '#378ADD', '#639922', '#888780'
 ]

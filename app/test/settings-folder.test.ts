@@ -28,7 +28,8 @@ afterEach(async () => {
 
 /**
  * Settings as a user (or development) leaves them: recent notebooks, a template in the Templates
- * notebook (and one in its recycle folder), and the template library of an earlier version.
+ * notebook (and one in its recycle folder), the template library of an earlier version, and the
+ * View menu's settings.
  */
 async function leaveSettings(dir: string, recent = 2): Promise<void> {
   await fs.mkdir(join(dir, 'Templates notebook', 'General', 'Meeting notes.page'), { recursive: true })
@@ -36,6 +37,7 @@ async function leaveSettings(dir: string, recent = 2): Promise<void> {
   await fs.mkdir(join(dir, 'templates', 'Old form.template'), { recursive: true })
   const list = Array.from({ length: recent }, (_, i) => ({ root: `/notes/Notebook ${i}`, name: `Notebook ${i}`, opened: '2026-09-24' }))
   await fs.writeFile(join(dir, 'recent-notebooks.json'), JSON.stringify(list))
+  await fs.writeFile(join(dir, 'view-settings.json'), JSON.stringify({ alignPageLeft: true, groupsInPageList: false }))
   // Chromium's own files, which Start fresh leaves alone.
   await fs.mkdir(join(dir, 'Cache'), { recursive: true })
 }
@@ -68,7 +70,9 @@ describe('keep or start fresh: what happens', () => {
     expect(earlierSettings(shared)).toEqual({ recentCount: 3, templateCount: 1 })
     await fs.writeFile(join(shared, 'recent-notebooks.json'), '[]')
     await fs.rm(join(shared, 'Templates notebook'), { recursive: true })
-    // An earlier version's template library is no longer used, so it alone is nothing to ask about.
+    // An earlier version's template library is no longer used, and the View menu's settings are not
+    // something a user would recognise as settings to keep, so these alone are nothing to ask about.
+    expect(existsSync(join(shared, 'view-settings.json'))).toBe(true)
     expect(earlierSettings(shared)).toBeNull()
   })
 
@@ -79,6 +83,9 @@ describe('keep or start fresh: what happens', () => {
     expect(existsSync(join(backup, 'recent-notebooks.json'))).toBe(true)
     expect(existsSync(join(backup, 'Templates notebook', 'General', 'Meeting notes.page'))).toBe(true)
     expect(existsSync(join(backup, 'templates', 'Old form.template'))).toBe(true)
+    // Start fresh puts the View menu back to its defaults too.
+    expect(existsSync(join(backup, 'view-settings.json'))).toBe(true)
+    expect(existsSync(join(shared, 'view-settings.json'))).toBe(false)
     expect(earlierSettings(shared)).toBeNull()
     expect(existsSync(join(shared, 'Cache'))).toBe(true)
   })

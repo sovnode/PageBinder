@@ -1,7 +1,7 @@
 /**
- * Where the app keeps its own settings (the recent-notebooks list, the Templates notebook, and
- * browser storage), and what happens to settings left by an earlier installation. The user's
- * notebooks never live here and are never affected.
+ * Where the app keeps its own settings (the recent-notebooks list, the Templates notebook, the View
+ * menu's settings, and browser storage), and what happens to settings left by an earlier
+ * installation. The user's notebooks never live here and are never affected.
  *
  * - The installed app uses "<appData>/PageBinder"; the development build (npm run dev, e2e builds)
  *   uses "<appData>/PageBinder Dev", so development never shows in an installed copy.
@@ -17,14 +17,16 @@
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { TEMPLATES_NOTEBOOK } from './storage/paths'
+import { VIEW_SETTINGS_FILE } from './viewSettings'
 
 export const INSTALL_RECORD = 'install.json'
 export const DEV_FOLDER_NAME = 'PageBinder Dev'
 /**
  * The app's own files in the settings folder: what Keep keeps and Start fresh sets aside. The
  * Templates notebook replaced the "templates" library of earlier versions, which is set aside too.
+ * The View menu's settings go with them, but alone they are nothing to ask about (earlierSettings).
  */
-export const OWN_FILES = ['recent-notebooks.json', TEMPLATES_NOTEBOOK, 'templates', 'renderer-errors.log']
+export const OWN_FILES = ['recent-notebooks.json', TEMPLATES_NOTEBOOK, 'templates', 'renderer-errors.log', VIEW_SETTINGS_FILE]
 const PREVIOUS_NAME = 'diginote'
 const MIGRATED_MARKER = '.migrated-from-diginote'
 /** Written by an unreleased 1.1.0 draft; treated as unconfirmed and removed. */

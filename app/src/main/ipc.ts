@@ -51,6 +51,8 @@ import {
 } from './storage/page'
 import { readRecent, rememberRecent, forgetRecent, rememberLastPage, lastPageOf } from './recent'
 import { notebookProperties } from './properties'
+import { viewSettings } from './viewSettings'
+import { appWindow } from './windows'
 
 let currentRoot: string | undefined
 let indexer: Indexer | undefined
@@ -286,12 +288,8 @@ export function closeCurrentNotebookSync(): void {
 }
 
 async function pickPaths(title: string): Promise<string[]> {
-  const result = await dialog.showOpenDialog(focusedWindow()!, { title, properties: ['openFile', 'multiSelections'] })
+  const result = await dialog.showOpenDialog(appWindow()!, { title, properties: ['openFile', 'multiSelections'] })
   return result.canceled ? [] : result.filePaths
-}
-
-function focusedWindow(): BrowserWindow | undefined {
-  return BrowserWindow.getFocusedWindow() ?? BrowserWindow.getAllWindows()[0]
 }
 
 export function registerIpc(): void {
@@ -307,13 +305,21 @@ export function registerIpc(): void {
   ipcMain.handle('spell:addWord', (e, word: string) => {
     e.sender.session.addWordToSpellCheckerDictionary(String(word))
   })
+  /* ---------- view settings and full screen ---------- */
+  ipcMain.handle('view:get', () => viewSettings())
+  // Both are about the window whose page asked: the one whose Exit full screen button was clicked.
+  ipcMain.handle('window:isFullScreen', (e) => appWindow(e.sender)?.isFullScreen() ?? false)
+  ipcMain.handle('window:leaveFullScreen', (e) => {
+    const win = appWindow(e.sender)
+    if (win?.isFullScreen()) win.setFullScreen(false)
+  })
   // At start: a notebook named on the command line (or by the test seam), else the one used last.
   ipcMain.handle('notebook:startupRoot', async () => process.env['PAGEBINDER_OPEN'] ?? process.argv.find((a) => a.endsWith('.pagebinder') || a.includes('notebook.json')) ?? (await readRecent())[0]?.root ?? null)
   ipcMain.handle('notebook:properties', () => notebookProperties(requireRoot()))
   ipcMain.handle('notebook:lastPage', () => (currentRoot ? lastPageOf(currentRoot) : null))
 
   ipcMain.handle('notebook:pickFolder', async () => {
-    const win = focusedWindow()
+    const win = appWindow()
     const result = await dialog.showOpenDialog(win!, {
       title: 'Open notebook folder',
       properties: ['openDirectory']
@@ -322,7 +328,7 @@ export function registerIpc(): void {
   })
 
   ipcMain.handle('notebook:pickParent', async () => {
-    const win = focusedWindow()
+    const win = appWindow()
     const result = await dialog.showOpenDialog(win!, {
       title: 'Choose where to create the notebook',
       buttonLabel: 'Create here',
@@ -465,7 +471,7 @@ export function registerIpc(): void {
     const preset = process.env['PAGEBINDER_TEST_PICK_IMAGES']
     const result = preset
       ? { canceled: false, filePaths: preset.split('\n').filter(Boolean) }
-      : await dialog.showOpenDialog(focusedWindow()!, {
+      : await dialog.showOpenDialog(appWindow()!, {
           title: 'Insert pictures',
           properties: ['openFile', 'multiSelections'],
           filters: [{ name: 'Images', extensions: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'bmp', 'svg', 'avif'] }]
@@ -683,14 +689,14 @@ export function registerIpc(): void {
     await setNotebookPaper(root, paper)
     return openNotebook(root)
   })
-  ipcMain.handle('print:print', async (_e, rel: string, paper: PaperSettings) => printPage(await livePage(rel), paper, focusedWindow()))
+  ipcMain.handle('print:print', async (_e, rel: string, paper: PaperSettings) => printPage(await livePage(rel), paper, appWindow()))
   ipcMain.handle('print:exportPages', async (_e, scopeRel: string, format: 'html' | 'pdf', suggestedName: string) => {
     const root = requireRoot()
     const target = scopeRel ? resolveInside(root, scopeRel) : root
-    return exportPages(target, format, suggestedName, focusedWindow())
+    return exportPages(target, format, suggestedName, appWindow())
   })
   ipcMain.handle('print:pdf', async (_e, rel: string, paper: PaperSettings, title: string, outPath?: string) =>
-    exportPdf(await livePage(rel), paper, title, outPath, focusedWindow())
+    exportPdf(await livePage(rel), paper, title, outPath, appWindow())
   )
   ipcMain.handle('page:delete', async (_e, relIn: string) => {
     const root = requireRoot()

@@ -6,7 +6,8 @@ import type {
   NotebookTree,
   LoadPageResult,
   SavePageResult,
-  HistoryEntry
+  HistoryEntry,
+  ViewSettings
 } from '../shared/types'
 
 export interface SearchHit {
@@ -229,6 +230,17 @@ export interface PageBinderApi {
     delete(rel: string): Promise<{ name: string; tree: NotebookTree }>
     /** Mark pages of one section inactive (grey, at the end of the list) or active again, by page ID. */
     setInactive(sectionRel: string, pageIds: string[], inactive: boolean): Promise<NotebookTree>
+  }
+  /** The View menu's settings for this computer; every window hears each change (the menu's checkboxes make them). */
+  view: {
+    get(): Promise<ViewSettings>
+    onChanged(handler: (settings: ViewSettings) => void): () => void
+  }
+  /** This window's full screen, for the bar that leaves it (FullScreenBar). */
+  fullScreen: {
+    get(): Promise<boolean>
+    leave(): Promise<void>
+    onChange(handler: (on: boolean) => void): () => void
   }
   onMenu(channel: string, handler: () => void): () => void
 }

@@ -27,7 +27,7 @@ function invoke(channel: string, ...args: unknown[]): Promise<unknown> {
     }
   )
 }
-import type { PageDoc, PaperSettings } from '../shared/types'
+import type { PageDoc, PaperSettings, ViewSettings } from '../shared/types'
 
 const api = {
   notebook: {
@@ -154,6 +154,23 @@ const api = {
     readAttachment: (rel: string, sub: 'images' | 'attachments', name: string) => invoke('page:readAttachment', rel, sub, name),
     delete: (rel: string) => invoke('page:delete', rel),
     setInactive: (sectionRel: string, pageIds: string[], inactive: boolean) => invoke('page:setInactive', sectionRel, pageIds, inactive)
+  },
+  view: {
+    get: () => invoke('view:get'),
+    onChanged: (handler: (settings: ViewSettings) => void) => {
+      const listener = (_e: unknown, settings: ViewSettings): void => handler(settings)
+      ipcRenderer.on('view:changed', listener)
+      return () => ipcRenderer.removeListener('view:changed', listener)
+    }
+  },
+  fullScreen: {
+    get: () => invoke('window:isFullScreen'),
+    leave: () => invoke('window:leaveFullScreen'),
+    onChange: (handler: (on: boolean) => void) => {
+      const listener = (_e: unknown, on: unknown): void => handler(on === true)
+      ipcRenderer.on('window:fullScreen', listener)
+      return () => ipcRenderer.removeListener('window:fullScreen', listener)
+    }
   },
   onMenu: (channel: string, handler: () => void) => {
     const listener = (): void => handler()

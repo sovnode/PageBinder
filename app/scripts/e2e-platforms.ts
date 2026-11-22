@@ -128,28 +128,34 @@ async function main(): Promise<void> {
   //    PAGEBINDER_TEST_SETTINGS_CHOICE answers the question.
   const keepDir = join(base, 'user-keep')
   const freshDir = join(base, 'user-fresh')
+  // A View setting changed from its default, which Keep keeps and Start fresh sets aside.
+  await fs.writeFile(join(userData, 'view-settings.json'), JSON.stringify({ alignPageLeft: true, groupsInPageList: false }))
   await fs.cp(userData, keepDir, { recursive: true })
   await fs.cp(userData, freshDir, { recursive: true })
   {
     const { app, page } = await launch(keepDir, undefined, { PAGEBINDER_TEST_PACKAGED: '1', PAGEBINDER_TEST_SETTINGS_CHOICE: 'keep' })
     await reopenedThenWelcome(page, 'Deep notebook')
+    assert((await page.evaluate(() => window.pagebinder.view.get())).alignPageLeft, 'Keep keeps the View settings')
     await app.close()
     assert(await fs.stat(join(keepDir, 'install.json')).then(() => true, () => false), 'the installation is recorded after Keep')
     // The same installation starting again must not ask: a dialog would stop the window from appearing.
     const again = await launch(keepDir, undefined, { PAGEBINDER_TEST_PACKAGED: '1' })
     await reopenedThenWelcome(again.page, 'Deep notebook')
     await again.app.close()
-    step('Keep my settings keeps the recent list, and the next start does not ask again')
+    step('Keep my settings keeps the recent list and the View settings, and the next start does not ask again')
   }
   {
     const { app, page } = await launch(freshDir, undefined, { PAGEBINDER_TEST_PACKAGED: '1', PAGEBINDER_TEST_SETTINGS_CHOICE: 'fresh' })
     await page.waitForSelector('.first-run')
     assert(!(await page.locator('.recent-name', { hasText: 'Deep notebook' }).count()), 'Start fresh shows no recent notebooks')
+    const view = await page.evaluate(() => window.pagebinder.view.get())
+    assert(!view.alignPageLeft && !view.groupsInPageList, `Start fresh puts the View settings back to their defaults (${JSON.stringify(view)})`)
     await app.close()
     const backups = (await fs.readdir(freshDir)).filter((n) => n.startsWith('Earlier settings '))
     assert(backups.length === 1, `one backup folder (${backups.join(', ')})`)
     assert(await fs.stat(join(freshDir, backups[0]!, 'recent-notebooks.json')).then(() => true, () => false), 'the earlier recent list is in the backup, not deleted')
-    step('Start fresh opens clean and keeps the earlier settings in a backup folder')
+    assert(await fs.stat(join(freshDir, backups[0]!, 'view-settings.json')).then(() => true, () => false), 'the earlier View settings are in the backup, not deleted')
+    step('Start fresh opens clean, with the View settings at their defaults, and keeps the earlier settings in a backup folder')
   }
 
   console.log(`\nPASS: platforms. Files kept at ${base}`)

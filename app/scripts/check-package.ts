@@ -16,7 +16,7 @@ const BUNDLED_DOCS = ['README.md', 'LICENSE', 'docs/PROGRAM_OVERVIEW.md', 'docs/
 /** Never shipped: developer notes and the README screenshot. */
 const NOT_BUNDLED = ['docs/dev', 'docs/images', 'docs/PageBinder-feature-comparison.xlsx']
 /** Anything that looks like user data, a notebook, or a test fixture, outside node_modules. */
-const FORBIDDEN = /(^|\/)(recent-notebooks\.json|notebook\.json|section\.json|group\.json|page\.json|[^/]+\.page|\.index|\.history|\.recycle|Local Storage|IndexedDB|test-notebooks|Medical Records|out-e2e|\.lock|\.installed-app|\.migrated-from-diginote)(\/|$)/
+const FORBIDDEN = /(^|\/)(recent-notebooks\.json|view-settings\.json|notebook\.json|section\.json|group\.json|page\.json|[^/]+\.page|\.index|\.history|\.recycle|Local Storage|IndexedDB|test-notebooks|Medical Records|out-e2e|\.lock|\.installed-app|\.migrated-from-diginote)(\/|$)/
 
 function findAsars(dir: string, out: string[] = []): string[] {
   for (const name of readdirSync(dir)) {
