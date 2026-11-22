@@ -1,5 +1,5 @@
 import type { JSX } from 'react'
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { NotebookTree, PageDoc, RecoveryNotice, PageRef, FileEntry, PaperSettings, PrintSettings, MailMeta, DrawTool, CanvasObject } from '@shared/types'
 import { renderPdfPages } from './pdfPrintout'
 import { paperPixels } from './paper'
@@ -14,6 +14,8 @@ import { Toolbar } from './components/Toolbar'
 import { Breadcrumb } from './components/Breadcrumb'
 import { SectionTabs } from './components/SectionTabs'
 import { PageList } from './components/PageList'
+import { PageTree, type PageTreeActions } from './components/PageTree'
+import { remapOpenState } from './pageTreeStore'
 import { Canvas } from './components/Canvas'
 import { Dialog, type DialogSpec } from './components/Dialog'
 import { PageSetupDialog } from './components/PageSetupDialog'
@@ -174,6 +176,8 @@ export function App(): JSX.Element {
     setCopiedPages((c) => (c && c.root === root && c.pages.some((p) => isUnderRel(p.relPath, from)) ? { ...c, pages: c.pages.map((p) => ({ ...p, relPath: fix(p.relPath) })) } : c))
     const clip = objectClipboard.current
     if (clip && clip.fromRoot === root) clip.fromRel = fix(clip.fromRel)
+    // The page list with groups keeps which rows are open by path.
+    if (treeRef.current) remapOpenState(treeRef.current.meta.id, from, to)
   }
 
   // Errors from the main process arrive as "Error invoking remote method 'x': Error: message".
@@ -1752,20 +1756,62 @@ export function App(): JSX.Element {
 
   /* ---------- startup ---------- */
 
-  // View > Align Page Left, kept for this computer by the main process. Asked for before the first
-  // notebook opens, so the page does not start in one place and jump to the other; a change heard
-  // first is newer.
+  // View > Align Page Left and View > Show Groups in Page List, kept for this computer by the main
+  // process. Asked for before the first notebook opens, so the page does not start in one place and
+  // jump to the other; a change heard first is newer.
   const [alignLeft, setAlignLeft] = useState(false)
+  const [groupsInList, setGroupsInList] = useState(false)
   useEffect(() => {
     let heard = false
     void window.pagebinder.view.get().then((s) => {
-      if (!heard) setAlignLeft(s.alignPageLeft)
+      if (heard) return
+      setAlignLeft(s.alignPageLeft)
+      setGroupsInList(s.groupsInPageList)
     })
     return window.pagebinder.view.onChanged((s) => {
       heard = true
       setAlignLeft(s.alignPageLeft)
+      setGroupsInList(s.groupsInPageList)
     })
   }, [])
+
+  // The page list with groups is memoised (App redraws on every key typed on the page): it takes
+  // its actions through this ref, kept current here, and values that change only when they must.
+  const treeActions = useRef<PageTreeActions>(null!)
+  const cutRelsMemo = useMemo(() => (copiedPages?.cut && copiedPages.root === tree?.root ? new Set(copiedPages.pages.map((p) => p.relPath)) : null), [copiedPages, tree?.root])
+  treeActions.current = {
+    onOpen: (rel) => void goToPage(rel),
+    onAddPage: (sec) => void addPage(sec),
+    onAddFromTemplate: (ref, sec) => void addPageFromTemplate(ref, sec),
+    onPastePage: (sec) => void pastePage(sec),
+    onStartRename: setRenamingRel,
+    onRename: (rel, title) => void renamePage(rel, title),
+    onCancelRename: () => {
+      freshPageRel.current = null
+      setRenamingRel(null)
+    },
+    onHistory: (rel) => {
+      void (async () => {
+        await goToPage(rel)
+        await openHistory()
+      })()
+    },
+    onSaveAsTemplate: (p) => setTemplateFor(p),
+    onCopyPages: (pages) => {
+      if (treeRef.current) setCopiedPages({ pages, root: treeRef.current.root, cut: false })
+    },
+    onCutPages: (pages) => {
+      if (treeRef.current) setCopiedPages({ pages, root: treeRef.current.root, cut: true })
+    },
+    onDeletePages: deletePages,
+    onSetInactive: (pages, inactive) => void setPagesInactive(pages, inactive),
+    onRenameContainer: renameNode,
+    onMoveCopy: (node) => setMoveCopy({ mode: 'container', node }),
+    onSetContainerInactive: (node, inactive) => void setContainerInactive(node, inactive),
+    onSetColor: (rel, c) => void setColor(rel, c),
+    onSetDefaultTemplate: (rel, ref) => void window.pagebinder.template.setSectionDefault(rel, ref).then(setTree).catch(fail),
+    onDeleteContainer: deleteContainer
+  }
 
   const startedRef = useRef(false)
   useEffect(() => {
@@ -2006,36 +2052,51 @@ export function App(): JSX.Element {
               )}
             </div>
           )}
-          <PageList
-            section={section}
-            activeRel={page?.relPath ?? null}
-            renamingRel={renamingRel}
-            onOpen={(rel) => void openPage(rel)}
-            onAdd={() => void addPage()}
-            onStartRename={setRenamingRel}
-            onRename={(rel, title) => void renamePage(rel, title)}
-            onCancelRename={() => {
-              freshPageRel.current = null
-              setRenamingRel(null)
-            }}
-            onHistory={(rel) => {
-              void (async () => {
-                await openPage(rel)
-                await openHistory()
-              })()
-            }}
-            templates={templates}
-            templateMode={templateMode}
-            onAddFromTemplate={(ref) => void addPageFromTemplate(ref)}
-            onSaveAsTemplate={(p) => setTemplateFor(p)}
-            onCopyPages={(pages) => setCopiedPages({ pages, root: tree.root, cut: false })}
-            onCutPages={(pages) => setCopiedPages({ pages, root: tree.root, cut: true })}
-            cutRels={copiedPages?.cut && copiedPages.root === tree.root ? new Set(copiedPages.pages.map((p) => p.relPath)) : null}
-            onDeletePages={deletePages}
-            onSetInactive={(pages, inactive) => void setPagesInactive(pages, inactive)}
-            onPastePage={() => void pastePage()}
-            copiedPageTitle={copiedPages && (copiedPages.root === tree.root || !copiedPages.cut) ? (copiedPages.pages.length === 1 ? copiedPages.pages[0]!.title || 'Untitled page' : `${copiedPages.pages.length} ${templateMode ? 'templates' : 'pages'}`) : null}
-          />
+          {groupsInList ? (
+            // View > Show Groups in Page List: the whole notebook, its groups and sections folding.
+            <PageTree
+              key={tree.root}
+              tree={tree}
+              activeRel={page?.relPath ?? null}
+              renamingRel={renamingRel}
+              cutRels={cutRelsMemo}
+              copiedPageTitle={copiedPages && (copiedPages.root === tree.root || !copiedPages.cut) ? (copiedPages.pages.length === 1 ? copiedPages.pages[0]!.title || 'Untitled page' : `${copiedPages.pages.length} ${templateMode ? 'templates' : 'pages'}`) : null}
+              templates={templates}
+              templateMode={templateMode}
+              actions={treeActions}
+            />
+          ) : (
+            <PageList
+              section={section}
+              activeRel={page?.relPath ?? null}
+              renamingRel={renamingRel}
+              onOpen={(rel) => void openPage(rel)}
+              onAdd={() => void addPage()}
+              onStartRename={setRenamingRel}
+              onRename={(rel, title) => void renamePage(rel, title)}
+              onCancelRename={() => {
+                freshPageRel.current = null
+                setRenamingRel(null)
+              }}
+              onHistory={(rel) => {
+                void (async () => {
+                  await openPage(rel)
+                  await openHistory()
+                })()
+              }}
+              templates={templates}
+              templateMode={templateMode}
+              onAddFromTemplate={(ref) => void addPageFromTemplate(ref)}
+              onSaveAsTemplate={(p) => setTemplateFor(p)}
+              onCopyPages={(pages) => setCopiedPages({ pages, root: tree.root, cut: false })}
+              onCutPages={(pages) => setCopiedPages({ pages, root: tree.root, cut: true })}
+              cutRels={copiedPages?.cut && copiedPages.root === tree.root ? new Set(copiedPages.pages.map((p) => p.relPath)) : null}
+              onDeletePages={deletePages}
+              onSetInactive={(pages, inactive) => void setPagesInactive(pages, inactive)}
+              onPastePage={() => void pastePage()}
+              copiedPageTitle={copiedPages && (copiedPages.root === tree.root || !copiedPages.cut) ? (copiedPages.pages.length === 1 ? copiedPages.pages[0]!.title || 'Untitled page' : `${copiedPages.pages.length} ${templateMode ? 'templates' : 'pages'}`) : null}
+            />
+          )}
         </div>
         {dialog && <Dialog spec={dialog} onClose={() => setDialog(null)} />}
         {pageSetupOpen && page && (

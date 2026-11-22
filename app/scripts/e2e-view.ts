@@ -11,9 +11,9 @@ import { promises as fs } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createNotebook } from '../src/main/storage/notebook'
-import { createSection } from '../src/main/storage/section'
+import { createGroup, createSection, setContainerInactive, setPagesInactive } from '../src/main/storage/section'
 import { createPage } from '../src/main/storage/page'
-import type { PageDoc } from '../src/shared/types'
+import type { NotebookMeta, PageDoc } from '../src/shared/types'
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`ASSERT: ${msg}`)
@@ -182,6 +182,52 @@ async function savedAlignLeft(userData: string, on: boolean): Promise<boolean> {
     await new Promise((r) => setTimeout(r, 50))
   }
   return false
+}
+
+/** A View menu checkbox as the menu holds it. */
+async function viewItem(app: ElectronApplication, id: string): Promise<{ label: string; type: string; checked: boolean } | null> {
+  return app.evaluate(({ Menu }, key: string) => {
+    const found = Menu.getApplicationMenu()!.getMenuItemById(key)
+    return found ? { label: found.label, type: found.type, checked: found.checked } : null
+  }, id)
+}
+
+/** Click a View menu checkbox through the menu item itself. */
+async function clickViewItem(app: ElectronApplication, id: string): Promise<void> {
+  await app.evaluate(({ Menu }, key: string) => Menu.getApplicationMenu()!.getMenuItemById(key)!.click(), id)
+}
+
+/** Wait until view-settings.json holds `value` for `key`, 3 s at most. */
+async function savedView(userData: string, key: string, value: boolean): Promise<boolean> {
+  for (let i = 0; i < 60; i++) {
+    try {
+      if ((JSON.parse(await fs.readFile(join(userData, 'view-settings.json'), 'utf8')) as Record<string, unknown>)[key] === value) return true
+    } catch {
+      /* not written yet */
+    }
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return false
+}
+
+/** A row of the page list with groups, by its rel. */
+const treeRow = (page: Page, rel: string): ReturnType<Page['locator']> => page.locator(`.page-tree [role=treeitem][data-rel="${rel}"]`)
+
+/** Whether a group's or section's row in the page list with groups is open ('true'), closed ('false'), or not shown (null). */
+async function expanded(page: Page, rel: string): Promise<string | null> {
+  const row = treeRow(page, rel)
+  return (await row.count()) ? row.getAttribute('aria-expanded') : null
+}
+
+/** Wait until a section.json lists exactly these inactive page IDs (in any order), 5 s at most. */
+async function inactiveIds(file: string, ids: string[]): Promise<string[]> {
+  let got: string[] = []
+  for (let i = 0; i < 100; i++) {
+    got = ((JSON.parse(await fs.readFile(file, 'utf8')) as { inactivePages?: string[] }).inactivePages ?? []).slice().sort()
+    if (JSON.stringify(got) === JSON.stringify([...ids].sort())) break
+    await new Promise((r) => setTimeout(r, 50))
+  }
+  return got
 }
 
 async function main(): Promise<void> {
@@ -374,9 +420,205 @@ async function main(): Promise<void> {
   const centredAgain = await placementWhen(again.page, centredInView)
   assert(roomy(centredAgain) && centredInView(centredAgain) && centredAgain.margin !== '0px', `unticked, the page is centred again (${JSON.stringify(centredAgain)})`)
   step('Align Page Left is remembered after a restart, and unticking it centres the page again')
-
   await again.app.close()
+
+  await groupsInPageList(base, userData)
   process.stdout.write(`\nPASS: view. Files kept at ${base}\n`)
+}
+
+/**
+ * 5. View > Show Groups in Page List: the page list shows the whole notebook, its groups and sections
+ *    folding, several open at once. A notebook with a group of client groups, a second group, sections
+ *    of its own, and inactive items.
+ */
+async function groupsInPageList(base: string, userData: string): Promise<void> {
+  const root = await createNotebook(base, 'Groups notebook')
+  const notebookId = (JSON.parse(await fs.readFile(join(root, 'notebook.json'), 'utf8')) as NotebookMeta).id
+  const inbox = await createSection(root, '', 'Inbox', '#378ADD')
+  await createPage(root, inbox, 'Inbox note')
+  const inboxOld = await createPage(root, inbox, 'Inbox old')
+  await setPagesInactive(root, inbox, [inboxOld.doc.id], true)
+  const clients = await createGroup(root, '', 'Clients')
+  const jane = await createGroup(root, clients, 'Doe, Jane')
+  const rex = await createSection(root, jane, 'Rex', '#D85A30')
+  const rexVisit = await createPage(root, rex, 'Rex visit')
+  await createPage(root, rex, 'Rex shots')
+  const tom = await createSection(root, jane, 'Tom', '#639922')
+  const tomVisit = await createPage(root, tom, 'Tom visit')
+  const suppliers = await createGroup(root, '', 'Suppliers')
+  const feed = await createSection(root, suppliers, 'Feed', '#EF9F27')
+  const feedOrder = await createPage(root, feed, 'Feed order')
+  const feedBill = await createPage(root, feed, 'Feed bill')
+  const archive = await createGroup(root, '', 'Archive')
+  const past = await createSection(root, archive, 'Past')
+  await createPage(root, past, 'Past page')
+  await setContainerInactive(root, archive, true)
+  const old = await createSection(root, '', 'Old notes')
+  await createPage(root, old, 'Old note')
+  await setContainerInactive(root, old, true)
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  // The list's open and closed rows are kept on this computer, never in the notebook's files.
+  const containerFiles = new Map<string, string>()
+  for (const file of [join(root, 'notebook.json'), join(root, clients, 'group.json'), join(root, jane, 'group.json'), join(root, suppliers, 'group.json'), join(root, archive, 'group.json')]) containerFiles.set(file, await fs.readFile(file, 'utf8'))
+
+  const { app, page } = await launch(userData, root)
+  // Off by default: the page list as before, and an unticked checkbox right after Align Page Left.
+  const item0 = await viewItem(app, 'groupsInPageList')
+  assert(item0?.label === 'Show Groups in Page List' && item0.type === 'checkbox' && !item0.checked, `View > Show Groups in Page List is an unticked checkbox (${JSON.stringify(item0)})`)
+  const order = await app.evaluate(({ Menu }) => {
+    const view = Menu.getApplicationMenu()!.items.find((m) => m.label === 'View')!.submenu!.items
+    return view.map((m) => m.id ?? '')
+  })
+  assert(order.indexOf('groupsInPageList') === order.indexOf('alignPageLeft') + 1, `Show Groups in Page List follows Align Page Left (${order.join(',')})`)
+  await page.locator('.page-list-head', { hasText: 'Pages in Inbox' }).waitFor()
+  assert((await page.locator('[role=tree]').count()) === 0, 'no page list with groups by default')
+  const listWidth = (await page.locator('.page-list').boundingBox())!.width
+
+  // Ticked: the whole notebook in tree order, groups closed, the open page's section open.
+  await clickViewItem(app, 'groupsInPageList')
+  await page.waitForSelector('.page-tree [role=tree]')
+  assert(await savedView(userData, 'groupsInPageList', true), 'view-settings.json says groupsInPageList true')
+  assert((await viewItem(app, 'groupsInPageList'))?.checked === true, 'the checkbox is ticked')
+  const treeWidth = (await page.locator('.page-tree').boundingBox())!.width
+  assert(Math.abs(treeWidth - 300) <= 2 && treeWidth > listWidth, `the list is about 300 px wide in this view (${treeWidth}, was ${listWidth})`)
+  const top = await page.locator('.page-tree [role=treeitem][aria-level="1"]').evaluateAll((els) => els.map((el) => `${el.querySelector('.tree-name')?.textContent}${el.classList.contains('inactive') ? ' (inactive)' : ''}`))
+  assert(JSON.stringify(top) === JSON.stringify(['Clients', 'Inbox', 'Suppliers', 'Archive (inactive)', 'Old notes (inactive)']), `the notebook's sections and groups, A to Z, inactive last (${top.join(', ')})`)
+  for (const g of [clients, suppliers, archive]) assert((await expanded(page, g)) === 'false', `group ${g} starts closed`)
+  assert((await expanded(page, old)) === 'false', 'a section of the notebook’s own starts closed')
+  assert((await expanded(page, inbox)) === 'true' && (await treeRow(page, `${inbox}/Inbox note.page`).getAttribute('aria-current')) === 'page', 'the open page’s section opens, the open page marked')
+  assert((await treeRow(page, jane).count()) === 0 && (await treeRow(page, feed).count()) === 0, 'nothing inside a closed group is listed')
+  assert((await treeRow(page, inboxOld.relPath).getAttribute('class'))?.includes('inactive'), 'an inactive page is grey')
+  step('View > Show Groups in Page List shows the whole notebook in tree order, groups closed, about 300 px wide')
+
+  // Two groups open at once, one of them nested: the pages of both are listed together.
+  await treeRow(page, clients).click()
+  await treeRow(page, jane).click()
+  await treeRow(page, suppliers).click()
+  assert((await expanded(page, clients)) === 'true' && (await expanded(page, jane)) === 'true' && (await expanded(page, suppliers)) === 'true', 'the groups open')
+  assert((await expanded(page, rex)) === 'true' && (await expanded(page, feed)) === 'true', 'the sections inside an open group start open')
+  for (const p of [rexVisit, tomVisit, feedOrder, feedBill]) assert(await treeRow(page, p.relPath).isVisible(), `${p.relPath} is listed`)
+  assert((await page.locator('.crumb.current').innerText()) === 'Groups notebook' && (await page.locator('.tab.on').innerText()) === 'Inbox', 'opening groups does not move the tabs or breadcrumb')
+  step('two groups (one inside another) are open at once, with the pages of both listed')
+
+  // A page in the second group opens; the tabs and breadcrumb follow it; the first group stays open.
+  await treeRow(page, feedBill.relPath).click()
+  await page.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', feedBill.relPath)
+  await page.waitForFunction(() => document.querySelector('.tab.on')?.textContent === 'Feed')
+  assert((await page.locator('.crumb.current').innerText()) === 'Suppliers', 'the breadcrumb follows the page to its group')
+  assert((await expanded(page, clients)) === 'true' && (await treeRow(page, rexVisit.relPath).isVisible()), 'the first group stays open')
+  assert((await page.locator('.tree-group.holds-open .tree-name').allInnerTexts()).join() === 'Suppliers', 'the group holding the open page is marked')
+  step('a page opened in the second group moves the tabs and breadcrumb there; the first group stays open')
+
+  // A section heading's + adds a page to that section, which is named in place.
+  await treeRow(page, tom).locator('.tree-add').click()
+  if (await page.locator('.context-menu').count()) await page.locator('.context-item', { hasText: /^New page$/ }).click()
+  const naming = page.locator('.page-tree .page-row.renaming input')
+  await naming.waitFor()
+  await naming.fill('Tom checkup')
+  await naming.press('Enter')
+  await page.waitForSelector('.page-tree .tree-page .page-title-text >> text=Tom checkup')
+  const tomPages = await fs.readdir(join(root, tom))
+  assert(tomPages.some((n) => n.startsWith('Tom checkup')), `the new page is in Tom's folder (${tomPages.join(', ')})`)
+  await page.waitForFunction(() => document.querySelector('.tab.on')?.textContent === 'Tom')
+  assert((await page.locator('.crumb.current').innerText()) === 'Doe, Jane', 'the tabs and breadcrumb follow the new page')
+  step('the + on a section heading adds a page to that section, named in place; the tabs follow')
+
+  // Pages of two sections selected together and marked inactive: each section keeps its own mark.
+  await treeRow(page, rexVisit.relPath).click()
+  await page.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', rexVisit.relPath)
+  await treeRow(page, feedOrder.relPath).click({ modifiers: [mod] })
+  assert((await page.locator('.page-tree [role=treeitem][aria-selected="true"]').count()) === 2, 'two pages selected')
+  await treeRow(page, feedOrder.relPath).click({ button: 'right' })
+  await page.locator('.context-item', { hasText: 'Mark 2 pages inactive' }).click()
+  const rexMarks = await inactiveIds(join(root, rex, 'section.json'), [rexVisit.doc.id])
+  const feedMarks = await inactiveIds(join(root, feed, 'section.json'), [feedOrder.doc.id])
+  assert(JSON.stringify(rexMarks) === JSON.stringify([rexVisit.doc.id]) && JSON.stringify(feedMarks) === JSON.stringify([feedOrder.doc.id]), `each section.json marks its own page (Rex ${rexMarks}, Feed ${feedMarks})`)
+  await page.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.classList.contains('inactive'), feedOrder.relPath)
+  const feedRows = await page.locator('.page-tree .tree-page').evaluateAll((els, sec) => els.filter((el) => (el as HTMLElement).dataset['rel']!.startsWith(`${sec}/`)).map((el) => el.textContent), feed)
+  assert(/^Feed bill/.test(feedRows[0] ?? '') && /^Feed order/.test(feedRows[1] ?? ''), `the inactive page moves to the end of its section (${feedRows.join(' | ')})`)
+  step('pages of two sections, selected together, are marked inactive each in its own section.json')
+
+  // Fold a section; the open and closed rows are kept for this notebook on this computer.
+  await treeRow(page, tom).click()
+  assert((await expanded(page, tom)) === 'false' && (await treeRow(page, tomVisit.relPath).count()) === 0, 'a section heading folds its pages')
+  const stored = await page.evaluate((id) => localStorage.getItem(`pagebinder.pageTree.${id}`), notebookId)
+  const kept = JSON.parse(stored ?? '{}') as { open?: string[]; closed?: string[] }
+  assert(kept.open?.includes(suppliers) && kept.open.includes(jane) && kept.closed?.includes(tom), `the open and closed rows are kept per notebook (${stored})`)
+  for (const [file, was] of containerFiles) assert((await fs.readFile(file, 'utf8')) === was, `opening and folding rows leaves ${file} as it was`)
+  await app.close()
+
+  // After a restart the checkbox is still ticked and the list as it was left.
+  const again = await launch(userData, root)
+  assert((await viewItem(again.app, 'groupsInPageList'))?.checked === true, 'the checkbox is still ticked after a restart')
+  const p2 = again.page
+  await p2.waitForSelector('.page-tree [role=tree]')
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', rexVisit.relPath)
+  const states = { clients: await expanded(p2, clients), jane: await expanded(p2, jane), suppliers: await expanded(p2, suppliers), tom: await expanded(p2, tom), archive: await expanded(p2, archive), inbox: await expanded(p2, inbox) }
+  assert(JSON.stringify(states) === JSON.stringify({ clients: 'true', jane: 'true', suppliers: 'true', tom: 'false', archive: 'false', inbox: 'true' }), `the open and closed rows come back (${JSON.stringify(states)})`)
+  step('after a restart the checkbox is ticked and the same groups and sections are open')
+
+  // The keyboard: Up and Down move between rows, Left and Right fold and unfold, Enter opens a page.
+  const focused = (): Promise<string | undefined> => p2.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset['rel'])
+  await treeRow(p2, feedBill.relPath).click()
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', feedBill.relPath)
+  await p2.keyboard.press('ArrowUp')
+  assert((await focused()) === feed, 'Up moves to the section heading')
+  await p2.keyboard.press('ArrowLeft')
+  assert((await expanded(p2, feed)) === 'false', 'Left folds the section')
+  await p2.keyboard.press('ArrowLeft')
+  assert((await focused()) === suppliers, 'Left on a folded section moves to its group')
+  await p2.keyboard.press('ArrowDown')
+  await p2.keyboard.press('ArrowRight')
+  assert((await expanded(p2, feed)) === 'true', 'Right unfolds the section')
+  await p2.keyboard.press('ArrowRight')
+  assert((await focused()) === feedBill.relPath, 'Right on an open section moves to its first page')
+  await p2.keyboard.press('ArrowDown')
+  await p2.keyboard.press('Enter')
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', feedOrder.relPath)
+  step('Up, Down, Left, Right, and Enter move through the list, fold, unfold, and open a page')
+
+  // Delete in the list asks to delete the page, never the page's selected objects.
+  await p2.locator('.canvas').click({ button: 'right', position: { x: 200, y: 300 } })
+  await p2.locator('.context-item', { hasText: /^Text box$/ }).click()
+  await p2.waitForTimeout(250)
+  await p2.keyboard.type('Keep me')
+  await p2.keyboard.press('Escape')
+  await p2.waitForSelector('.text-container.selected')
+  const boxes = await p2.locator('.text-container').count()
+  await treeRow(p2, feedOrder.relPath).focus()
+  await p2.keyboard.press('Delete')
+  await p2.locator('.dialog', { hasText: 'Delete page' }).waitFor()
+  assert((await p2.locator('.text-container').count()) === boxes, 'the selected text box is still there')
+  await p2.locator('.dialog button', { hasText: 'Cancel' }).click()
+  await p2.waitForSelector('.dialog', { state: 'detached' })
+  assert((await treeRow(p2, feedOrder.relPath).count()) === 1, 'the page is still there after Cancel')
+  step('Delete in the list asks about the page and leaves the selected text box alone')
+
+  // A group renamed from its row's menu keeps its open and closed rows, and those inside it.
+  await treeRow(p2, clients).click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Rename…$/ }).click()
+  await p2.locator('.dialog input').fill('Customers')
+  await p2.locator('.dialog button[type=submit]').click()
+  await p2.waitForSelector('.dialog', { state: 'detached' })
+  await treeRow(p2, 'Customers').waitFor()
+  const renamed = { customers: await expanded(p2, 'Customers'), jane: await expanded(p2, 'Customers/Doe, Jane'), tom: await expanded(p2, 'Customers/Doe, Jane/Tom'), rex: await expanded(p2, 'Customers/Doe, Jane/Rex') }
+  assert(JSON.stringify(renamed) === JSON.stringify({ customers: 'true', jane: 'true', tom: 'false', rex: 'true' }), `the renamed group and what is in it stay open or closed as they were (${JSON.stringify(renamed)})`)
+  const keptAfter = JSON.parse((await p2.evaluate((id) => localStorage.getItem(`pagebinder.pageTree.${id}`), notebookId)) ?? '{}') as { open?: string[]; closed?: string[] }
+  assert(keptAfter.open?.includes('Customers') && !keptAfter.open.includes(clients) && keptAfter.closed?.includes('Customers/Doe, Jane/Tom'), `the kept rows follow the rename (${JSON.stringify(keptAfter)})`)
+  assert((await treeRow(p2, feedOrder.relPath).getAttribute('aria-current')) === 'page', 'the open page elsewhere stays open')
+  step('a group renamed from its row’s menu keeps its open and closed rows')
+
+  // Unticked: the page list is back as it was, for the open page's section; the default is restored.
+  await saveViaMenu(p2)
+  await clickViewItem(again.app, 'groupsInPageList')
+  await p2.waitForSelector('.page-tree', { state: 'detached' })
+  await p2.locator('.page-list-head', { hasText: 'Pages in Feed' }).waitFor()
+  assert((await p2.locator('.page-list .page-row:not(.add)').count()) === 2, 'the page list shows the open section’s pages')
+  assert(Math.abs((await p2.locator('.page-list').boundingBox())!.width - listWidth) <= 1, 'the page list is its usual width again')
+  assert(await savedView(userData, 'groupsInPageList', false), 'view-settings.json says groupsInPageList false again')
+  assert((await viewItem(again.app, 'groupsInPageList'))?.checked === false, 'the checkbox is unticked')
+  step('unticked, the page list is back as before, and the default is restored')
+  await again.app.close()
 }
 
 main().catch(async (err) => {

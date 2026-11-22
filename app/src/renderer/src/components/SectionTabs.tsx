@@ -1,11 +1,9 @@
 import type { JSX } from 'react'
 import { useLayoutEffect, useRef, useState } from 'react'
-import { SECTION_COLORS, type TreeChild } from '@shared/types'
+import type { TreeChild } from '@shared/types'
 import { ContextMenu, type MenuItem } from './ContextMenu'
 import type { TemplateInfo } from '../../../preload/api'
-
-/** The top border of an inactive tab, in place of its section colour. */
-const INACTIVE_GREY = '#c4c2bb'
+import { GROUP_COLOR, INACTIVE_GREY, containerMenuItems } from './containerMenu'
 
 export function SectionTabs({
   children,
@@ -90,33 +88,7 @@ export function SectionTabs({
     measure()
   }, [activeSectionRel, tabsKey])
 
-  // Two templates with the same name are told apart by their section.
-  const named = (t: TemplateInfo): string => (templates.some((o) => o !== t && o.name === t.name) ? `${t.name} (${t.section})` : t.name)
-  const defaultRef = menu?.node.kind === 'section' ? menu.node.defaultTemplate : undefined
-  const current = defaultRef ? templates.find((t) => t.ref === defaultRef) : undefined
-  const items: MenuItem[] = menu
-    ? [
-        { label: 'Rename…', onClick: () => onRename(menu.node.relPath) },
-        { label: 'Move or copy…', onClick: () => onMoveCopy(menu.node) },
-        { label: menu.node.inactive ? 'Mark active' : 'Mark inactive', onClick: () => onSetInactive(menu.node, !menu.node.inactive) },
-        ...(menu.node.kind === 'section'
-          ? [
-              { separator: true },
-              { swatches: { color: SECTION_COLORS.join(','), current: menu.node.color, onPick: (c: string) => onSetColor(menu.node.relPath, c) } },
-              ...(templateMode
-                ? []
-                : [
-                    { separator: true },
-                    { label: `Default template: ${current ? named(current) : 'blank page'}`, heading: true },
-                    { label: '   Use a blank page', onClick: () => onSetDefaultTemplate(menu.node.relPath, null) },
-                    ...templates.map((t) => ({ label: `   Use “${named(t)}”`, onClick: () => onSetDefaultTemplate(menu.node.relPath, t.ref) }))
-                  ])
-            ]
-          : []),
-        { separator: true },
-        { label: menu.node.kind === 'section' ? 'Delete section…' : 'Delete section group…', onClick: () => onDelete(menu.node) }
-      ]
-    : []
+  const items: MenuItem[] = menu ? containerMenuItems(menu.node, { templates, templateMode, onRename, onMoveCopy, onSetInactive, onSetColor, onSetDefaultTemplate, onDelete }) : []
   return (
     <div
       className="section-tabs"
@@ -151,7 +123,7 @@ export function SectionTabs({
             key={node.relPath}
             type="button"
             className={`tab group${node.inactive ? ' inactive' : ''}`}
-            style={{ borderTopColor: node.inactive ? INACTIVE_GREY : '#7F77DD' }}
+            style={{ borderTopColor: node.inactive ? INACTIVE_GREY : GROUP_COLOR }}
             onClick={() => onOpenGroup(node.relPath)}
             onDoubleClick={() => onRename(node.relPath)}
             onContextMenu={(e) => {

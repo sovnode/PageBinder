@@ -239,6 +239,7 @@ function buildMenu(): void {
         { type: 'separator' },
         // Kept for this computer, not with the page like the border and grid above.
         { id: 'alignPageLeft', label: 'Align Page Left', type: 'checkbox', checked: viewSettings().alignPageLeft, click: (item) => setViewSetting('alignPageLeft', item.checked) },
+        { id: 'groupsInPageList', label: 'Show Groups in Page List', type: 'checkbox', checked: viewSettings().groupsInPageList, click: (item) => setViewSetting('groupsInPageList', item.checked) },
         { type: 'separator' },
         {
           id: 'toggleFullScreen',

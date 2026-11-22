@@ -122,6 +122,33 @@ input { font: inherit; color: inherit; }
 .page-title-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .page-date { color: var(--muted); font-size: 10px; font-weight: 400; flex-shrink: 0; }
 
+/* ---------- page list with groups (View > Show Groups in Page List, PageTree.tsx) ---------- */
+/* Wider than the page list: groups inside groups indent their sections and pages. Rows are indented
+   by depth (set inline). */
+.page-list.page-tree { width: 300px; }
+.page-tree .tree-collapse { height: 22px; padding: 0 6px; font-size: 11px; color: var(--muted); }
+.tree-row { display: flex; align-items: center; gap: 6px; padding: 0 10px 0 8px; border-bottom: 1px solid var(--border); color: var(--text-2); cursor: pointer; user-select: none; white-space: nowrap; }
+.tree-group { background: #eeede8; }
+.tree-section { background: var(--surface-1); }
+.tree-row.inactive { color: var(--muted); }
+/* The sections and groups that hold the open page, so a folded one still shows where it is. */
+.tree-row.holds-open .tree-name { color: var(--text); font-weight: 600; }
+.tree-chevron { flex: 0 0 12px; color: var(--muted); font-size: 12px; text-align: center; }
+.tree-color { flex: 0 0 4px; height: 14px; border-radius: 2px; }
+.tree-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.tree-count { flex-shrink: 0; color: var(--muted); font-size: 10px; font-weight: 400; }
+.tree-add { flex-shrink: 0; height: 20px; padding: 0 6px; line-height: 1; border-color: transparent; color: var(--muted); }
+.tree-add:hover:not(:disabled) { border-color: var(--border); background: var(--surface); color: var(--text); }
+.page-tree .page-row { cursor: pointer; user-select: none; }
+/* Only the rows in sight are drawn (PageTree.tsx), each placed by its index: every row is 30 px tall
+   (ROW_HEIGHT there). */
+.tree-rows { position: relative; }
+.tree-rows > * { position: absolute; left: 0; right: 0; height: 30px; }
+.page-tree .tree-page { padding-top: 0; padding-bottom: 0; }
+.tree-rows > .page-row.renaming { display: flex; align-items: center; padding-top: 0; padding-bottom: 0; }
+.tree-row:focus, .page-tree .tree-page:focus { outline: none; }
+.tree-row:focus-visible, .page-tree .tree-page:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+
 /* ---------- canvas ---------- */
 /* The scroll bar's place is always kept, so the centred page (canvasLayout.ts) never shifts when a
    vertical scroll bar comes or goes, in the middle of a drag say. */
