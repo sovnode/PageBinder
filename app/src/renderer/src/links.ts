@@ -35,6 +35,20 @@ export function linkAt(editor: Editor, target: Element): LinkRange | null {
   return (mark && getMarkRange($pos, type, mark.attrs)) || null
 }
 
+/**
+ * Whether a right-button press lands inside the highlighted text of this text box, or in one of its
+ * highlighted table cells. Only then is the menu about the highlight; a press elsewhere is about what
+ * is under the pointer, as in a word processor. The browser's highlight is measured, as on Windows
+ * spelling.ts does to decide whether to leave it alone (selectWordForReport).
+ */
+export function pressInHighlight(editor: Editor, target: Element, x: number, y: number): boolean {
+  if ('forEachCell' in editor.state.selection) return !!target.closest('.selectedCell') && editor.view.dom.contains(target)
+  if (!editor.isFocused) return false
+  const sel = window.getSelection()
+  if (!sel || sel.isCollapsed || !sel.rangeCount || !editor.view.dom.contains(sel.anchorNode) || !editor.view.dom.contains(sel.focusNode)) return false
+  return Array.from(sel.getRangeAt(0).getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+}
+
 /** Every link the highlighted text touches, each in full; none when nothing is highlighted. */
 export function linksInSelection(editor: Editor): LinkRange[] {
   const { state } = editor
@@ -63,8 +77,14 @@ export function removeLinks(editor: Editor, links: LinkRange[]): void {
   const type = state.schema.marks['link']
   if (!type) return
   const tr = state.tr
-  // Removing a mark moves no text, so every range still holds after the one before it.
-  for (const { from, to } of links) if (to <= tr.doc.content.size && tr.doc.rangeHasMark(from, to, type)) tr.removeMark(from, to, type)
+  for (const { from, to } of links) {
+    // The text can change while the menu is open (typing still reaches the text box), so a link is
+    // taken off only if it is still the same whole link, never part of whatever moved into its place.
+    // Removing a mark moves no text, so every range still holds after the one before it.
+    if (to > tr.doc.content.size) continue
+    const now = getMarkRange(tr.doc.resolve(from), type)
+    if (now && now.from === from && now.to === to) tr.removeMark(from, to, type)
+  }
   // Its own undo step even straight after typing, which would otherwise share one with it.
   if (tr.docChanged) view.dispatch(closeHistory(tr))
   // Back into the text at once, so Ctrl+Z straight away reaches this box's undo (the editor's focus

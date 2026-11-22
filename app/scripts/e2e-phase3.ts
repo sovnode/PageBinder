@@ -25,6 +25,9 @@ function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`ASSERT: ${msg}`)
 }
 const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+// The caret to the start or end of its line. On macOS Home and End scroll the page instead.
+const lineStart = process.platform === 'darwin' ? 'Meta+ArrowLeft' : 'Home'
+const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End'
 async function save(page: Page): Promise<void> {
   await saveViaMenu(page)
 }
@@ -545,7 +548,7 @@ async function main(): Promise<void> {
   assert((await realLink.count()) === 1 && (await realLink.textContent()) === 'Real link', `a link in pasted HTML stays a link, without the text typed after it (${await typedBox.innerHTML()})`)
   // Typing at the end of a link already in the page stays outside it too.
   await clickWord('Last')
-  await page.keyboard.press('End')
+  await page.keyboard.press(lineEnd)
   await page.keyboard.type(' more')
   await page.waitForTimeout(150)
   assert((await shownLinks()).join('|') === 'Imported link|Last link|Real link', `text typed at the end of a link stays outside it (${(await shownLinks()).join('|')})`)
@@ -609,21 +612,87 @@ async function main(): Promise<void> {
   await page.waitForFunction(() => Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Imported link'))
   await save(page)
   assert((await savedLinks()).join('|') === expectedLinks.join('|'), `Ctrl+Z puts the link back (${(await savedLinks()).join('|')})`)
-  // Highlighted text that takes in only part of a link: the whole link goes, in one undo step.
-  await clickWord('Before')
-  await page.keyboard.press('Home')
-  for (let i = 0; i < 'Before Imp'.length; i++) await page.keyboard.press('Shift+ArrowRight')
-  assert((await page.evaluate(() => window.getSelection()?.toString())) === 'Before Imp', `part of the link is highlighted (${await page.evaluate(() => window.getSelection()?.toString())})`)
+  // Highlighted text that takes in only part of a link: the whole link goes, in one undo step, and
+  // no other link.
+  // The editor takes up a caret moved by a click or a key a moment after the browser does. In a table
+  // cell Shift+Arrow is the editor's own (at a cell's end it highlights whole cells), so it must first
+  // know where the caret is. A person is never this quick.
+  const caretSettled = (): Promise<unknown> =>
+    page.waitForFunction(() => {
+      const ed = (document.activeElement as HTMLElement & { editor?: { view: { posAtDOM: (n: Node, o: number) => number }; state: { selection: { head: number } } } }).editor
+      const s = window.getSelection()
+      return !!ed && !!s?.focusNode && ed.view.posAtDOM(s.focusNode, s.focusOffset) === ed.state.selection.head
+    })
+  const highlight = async (word: string, text: string): Promise<void> => {
+    await clickWord(word)
+    await caretSettled()
+    await page.keyboard.press(lineStart)
+    await caretSettled()
+    for (let i = 0; i < text.length; i++) await page.keyboard.press('Shift+ArrowRight')
+    const shown = await page.evaluate(() => window.getSelection()?.toString())
+    assert(shown === text, `"${text}" is highlighted (${shown})`)
+  }
+  await highlight('Before', 'Before Imp')
   items = await menuAt('Before')
   assert(items[0] === 'Remove link', `highlighted text touching a link offers Remove link (${items.join(' | ')})`)
   await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent?.includes('Imported')))
   assert((await firstLine.innerHTML()) === firstLineHtml, `the whole link was removed, keeping its text (${await firstLine.innerHTML()})`)
+  assert((await shownLinks()).join('|') === 'Last link|Real link', `no link outside the highlight was removed (${(await shownLinks()).join('|')})`)
   await page.keyboard.press(`${mod}+z`)
   await page.waitForFunction(() => Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Imported link'))
   await save(page)
   assert((await savedLinks()).join('|') === expectedLinks.join('|'), `one Ctrl+Z puts the whole link back (${(await savedLinks()).join('|')})`)
   step('right-click > Remove link takes a link off in full, keeping its text, and Ctrl+Z puts it back')
+
+  // A right-click outside the highlight is about what is under the pointer, as in a word processor:
+  // the link right-clicked is the one removed, and a plain word offers no Remove link.
+  await highlight('Before', 'Before Imp')
+  items = await menuAt('Last')
+  assert(items[0] === 'Remove link', `a link right-clicked outside the highlight offers Remove link (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
+  await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Last link'))
+  assert((await shownLinks()).join('|') === 'Imported link|Real link', `the link right-clicked is removed, not the highlighted one (${(await shownLinks()).join('|')})`)
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction(() => Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Last link'))
+  await highlight('Before', 'Before Imp')
+  items = await menuAt('Plain')
+  assert(!items.includes('Remove link'), `a plain word right-clicked outside the highlight offers no Remove link (${items.join(' | ')})`)
+  await closeMenu()
+  // The text can change while the menu is open (typing still reaches the text box). Remove link then
+  // leaves a link that has moved alone, rather than unlinking part of it and what took its place.
+  type Commands = { commands: { insertContentAt: (at: number, text: string) => boolean; deleteRange: (range: { from: number; to: number }) => boolean } }
+  const linksEditor = '.text-container[data-object-id="links-a"] .tiptap'
+  items = await menuAt('Imported')
+  assert(items[0] === 'Remove link', `a link's menu starts with Remove link (${items.join(' | ')})`)
+  await page.evaluate((sel) => (document.querySelector(sel) as HTMLElement & { editor: Commands }).editor.commands.insertContentAt(1, 'abc'), linksEditor)
+  await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
+  await page.waitForTimeout(150)
+  assert((await shownLinks()).join('|') === 'Imported link|Last link|Real link', `a link that moved while the menu was open is left whole (${(await shownLinks()).join('|')})`)
+  await page.evaluate((sel) => (document.querySelector(sel) as HTMLElement & { editor: Commands }).editor.commands.deleteRange({ from: 1, to: 4 }), linksEditor)
+  assert((await firstLine.textContent()) === 'Before Imported link after.', `the text is back as it was (${await firstLine.textContent()})`)
+  // In a table cell too: a right-click inside highlighted text keeps it, and Remove link takes off
+  // the links it touches.
+  await page.locator('.canvas').click({ button: 'right', position: { x: 120, y: 760 } })
+  await page.locator('.context-item', { hasText: 'Table (3' }).click()
+  await waitForNewTable(page)
+  const cell = page.locator('.canvas .tiptap table td').first()
+  await cell.click()
+  await page.keyboard.type('Tabled entry ')
+  await paste('Cell link', '<a href="https://example.com/cell">Cell link</a>')
+  await page.waitForFunction(() => document.querySelector('.canvas .tiptap table td a')?.textContent === 'Cell link')
+  await highlight('Tabled', 'Tabled entry Ce')
+  items = await menuAt('entry')
+  assert(items[0] === 'Remove link', `highlighted text in a table cell that touches a link offers Remove link (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
+  await page.waitForFunction(() => !document.querySelector('.canvas .tiptap table a'))
+  assert((await cell.textContent()) === 'Tabled entry Cell link', `the cell keeps its text (${await cell.textContent()})`)
+  assert((await shownLinks()).join('|') === 'Imported link|Last link|Real link', `no link outside the cell was removed (${(await shownLinks()).join('|')})`)
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction(() => document.querySelector('.canvas .tiptap table td a')?.textContent === 'Cell link')
+  await save(page)
+  assert((await savedLinks()).join('|') === [...expectedLinks, '[Cell link](https://example.com/cell)'].join('|'), `Ctrl+Z puts the cell's link back (${(await savedLinks()).join('|')})`)
+  step('Remove link follows the highlight only when the right-click lands in it, in a table cell too')
 
   await app.close()
   process.stdout.write(`\nPASS. Notebook kept at ${root}\n`)

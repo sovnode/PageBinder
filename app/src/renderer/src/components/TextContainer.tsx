@@ -11,7 +11,7 @@ import { AnchoredPictures, drawAnchoredPictures, type Corner } from '../anchored
 import { MIN_PICTURE_SIZE, textAreaWidth } from '@shared/render/anchoredPictures'
 import type { AnchoredPicture } from '@shared/types'
 import { misspellingAt, spellingFromRightClick, selectWordForReport, type Misspelling } from '../spelling'
-import { linkAt, linksInSelection, type LinkRange } from '../links'
+import { linkAt, linksInSelection, pressInHighlight, type LinkRange } from '../links'
 
 const MIN_WIDTH = 160
 
@@ -275,12 +275,17 @@ export function TextContainer({
     const spelling = editor && editor.view.dom.contains(target) ? misspellingAt(editor, x, y) : null
     // A link under the pointer, found before the caret moves below.
     const pointed = editor ? linkAt(editor, target) : null
+    // A press inside highlighted text leaves it highlighted, and the menu acts on it (Remove link).
+    const inHighlight = !!editor && pressInHighlight(editor, target, x, y)
     if (inTable && editor) {
-      // Make this editor the active one, and put the caret in the clicked cell
-      // unless a group of cells is already highlighted.
+      // Make this editor the active one, and put the caret in the clicked cell unless a group of
+      // cells, or text inside the clicked cell, is already highlighted (the table's commands then
+      // still act on this cell).
       const sel = editor.state.selection
       const isCells = 'forEachCell' in sel
-      if (!isCells) {
+      const shown = window.getSelection()
+      const textInCell = inHighlight && !!shown && !!cell && cell.contains(shown.anchorNode) && cell.contains(shown.focusNode)
+      if (!isCells && !textInCell) {
         const pos = editor.view.posAtCoords({ left: x, top: y })
         if (pos) editor.chain().focus().setTextSelection(pos.pos).run()
         else editor.commands.focus()
@@ -313,9 +318,10 @@ export function TextContainer({
     // Where the click landed in the text area, for Insert picture.
     const area = editor ? (editor.view.dom as HTMLElement).getBoundingClientRect() : null
     const at = area ? { x: Math.max(0, (x - area.left) / zoomRef.current), y: Math.max(0, (y - area.top) / zoomRef.current) } : undefined
-    // For Remove link: every link the highlighted text touches, or else the one under the pointer.
-    // Read after the caret moves above, so a highlight that click cleared no longer counts.
-    const selected = editor ? linksInSelection(editor) : []
+    // For Remove link: every link the highlighted text touches when the press is inside it, or else
+    // the one under the pointer. Read after the caret moves above, so a highlight that click cleared
+    // no longer counts.
+    const selected = editor && inHighlight ? linksInSelection(editor) : []
     const links = selected.length ? selected : pointed ? [pointed] : []
     onContextMenu(obj.id, x, y, inTable && editor ? editor : null, editor ?? null, { at, ...(spelling ? { spelling } : {}), ...(links.length ? { links } : {}) })
   }
