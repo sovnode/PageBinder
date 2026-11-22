@@ -33,6 +33,9 @@ Version 1.2.6 - in development (not yet released)
   It is off until you turn it on.
 - Renaming or moving the open section keeps its page open, and renaming
   another section leaves you on the page you were on.
+- Undo that goes back to a change on a page in another section now moves
+  the section tabs there too, so File > New Page and search work in the
+  section you see.
 
 
 Version 1.2.5 - 7 November 2026

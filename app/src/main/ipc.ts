@@ -120,11 +120,57 @@ function notePageMoved(from: string, to: string): void {
   movedPages.delete(to)
 }
 
+/**
+ * Sections and groups renamed or moved in this session (newest last), and the rename or move under
+ * way. The window keeps its page open while the section or group holding it moves, so a draft, a
+ * save, or a picture for that page can arrive meanwhile, still naming the old folder: it waits until
+ * the folder has moved (nothing is written into a folder while it moves, which on Windows could also
+ * make the move fail), and is then followed to the page's new place.
+ */
+const movedContainers: { from: string; to: string }[] = []
+let containerMoving: Promise<void> | null = null
+
+/** Rename or move a section's or group's folder (`move` gives its new rel) as described above. */
+function moveContainerFolder(from: string, move: Promise<string>): Promise<string> {
+  const done = move.then((to) => {
+    if (to !== from) movedContainers.push({ from, to })
+    return to
+  })
+  const settled = done.then(
+    () => undefined,
+    () => undefined
+  )
+  containerMoving = settled
+  void settled.then(() => {
+    if (containerMoving === settled) containerMoving = null
+  })
+  return done
+}
+
+/** Where a page under a section or group that moved in this session went, if it was under one. */
+function movedWithContainer(rel: string): string | undefined {
+  for (let i = movedContainers.length - 1; i >= 0; i--) {
+    const { from, to } = movedContainers[i]!
+    if (rel.startsWith(`${from}/`)) return `${to}${rel.slice(from.length)}`
+  }
+  return undefined
+}
+
+function forgetMoves(): void {
+  movedPages.clear()
+  movedContainers.length = 0
+}
+
 /** Where a page's folder is now: `rel` itself while it exists, else where it moved in this session. */
 async function livePage(rel: string): Promise<string> {
+  while (containerMoving) await containerMoving
   const root = requireRoot()
   let cur = rel
-  for (let hops = 0; hops < 50 && movedPages.has(cur) && !(await exists(resolveInside(root, cur))); hops++) cur = movedPages.get(cur)!
+  for (let hops = 0; hops < 50; hops++) {
+    const next = movedPages.get(cur) ?? movedWithContainer(cur)
+    if (next === undefined || (await exists(resolveInside(root, cur)))) break
+    cur = next
+  }
   return cur
 }
 
@@ -157,7 +203,7 @@ async function openAndLock(root: string): Promise<NotebookTree> {
   }
   if (currentRoot && currentRoot !== root) await releaseLock(currentRoot)
   indexer?.close()
-  movedPages.clear()
+  forgetMoves()
   currentRoot = root
   indexer = new Indexer(root, (p: IndexProgress) => broadcast('index:progress', p))
   indexer.onTreeChanged = () => broadcast('tree:changed', null)
@@ -270,7 +316,7 @@ function historyPolicy(): HistoryPolicy {
 export async function closeCurrentNotebook(): Promise<void> {
   indexer?.close()
   indexer = undefined
-  movedPages.clear()
+  forgetMoves()
   if (currentRoot) {
     await releaseLock(currentRoot)
     currentRoot = undefined
@@ -280,7 +326,7 @@ export async function closeCurrentNotebook(): Promise<void> {
 export function closeCurrentNotebookSync(): void {
   indexer?.close()
   indexer = undefined
-  movedPages.clear()
+  forgetMoves()
   if (currentRoot) {
     releaseLockSync(currentRoot)
     currentRoot = undefined
@@ -372,7 +418,7 @@ export function registerIpc(): void {
   })
   ipcMain.handle('section:rename', async (_e, rel: string, name: string) => {
     const root = requireRoot()
-    const newRel = await renameContainer(root, rel, name)
+    const newRel = await moveContainerFolder(rel, renameContainer(root, rel, name))
     // A rename changes every rel beneath it: drop the old rows, then rescan the parent and the subtree.
     if (indexer && newRel !== rel) indexer.index.removeUnder(rel)
     const tree = await afterContainerChange(parentOf(newRel))
@@ -646,7 +692,7 @@ export function registerIpc(): void {
   })
   ipcMain.handle('section:move', async (_e, rel: string, targetContainerRel: string) => {
     const root = requireRoot()
-    const newRel = await moveContainer(root, rel, targetContainerRel)
+    const newRel = await moveContainerFolder(rel, moveContainer(root, rel, targetContainerRel))
     indexer?.index.removeUnder(rel)
     const tree = await afterContainerChange(parentOf(rel), targetContainerRel)
     reconcileSoon()

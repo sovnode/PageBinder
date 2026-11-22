@@ -807,6 +807,11 @@ export function Canvas({
         style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${zoom})`, transformOrigin: '0 0' }}
         onClick={onCanvasClick}
         onMouseDownCapture={(e) => {
+          // A press on the page takes the keyboard back from a row of the page list with groups.
+          // Pictures, shapes, file cards, and a text box's frame keep the focus where it was when
+          // pressed, and that row would go on taking Delete and Ctrl/Cmd+C, X, V from them.
+          const focused = document.activeElement
+          if (focused instanceof HTMLElement && focused.closest('.page-tree')) focused.blur()
           // A press anywhere outside the text box holding highlighted text (clear space, another
           // object, or another text box) clears the highlight and leaves that box. The canvas
           // cannot be selected, so the browser would otherwise leave the highlight showing.

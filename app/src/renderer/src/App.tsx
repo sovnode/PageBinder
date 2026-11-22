@@ -97,6 +97,12 @@ export function App(): JSX.Element {
   const [canPastePicture, setCanPastePicture] = useState(false)
   /** Pages copied or cut. Copied pages paste into any notebook; cut pages move within their own. */
   const [copiedPages, setCopiedPages] = useState<{ pages: PageRef[]; root: string; cut: boolean } | null>(null)
+  /** Pages were copied or cut after any objects: Ctrl/Cmd+V on a row of the page list with groups pastes them. */
+  const pagesCopiedLast = useRef(false)
+  const holdPages = (pages: PageRef[], root: string, cut: boolean): void => {
+    pagesCopiedLast.current = true
+    setCopiedPages({ pages, root, cut })
+  }
   const onSelectionInfo = useCallback((i: { shapes: number; total: number }) => setSelectionInfo((cur) => (cur.shapes === i.shapes && cur.total === i.total ? cur : i)), [])
   const [about, setAbout] = useState<DocName | 'about' | 'dependencies' | null>(null)
   /** The pages of the Templates notebook, offered by Add page and as section defaults. */
@@ -314,7 +320,8 @@ export function App(): JSX.Element {
         if (entry.kind === 'objects') {
           if (pageRef.current?.relPath !== entry.pageRel) {
             await savePage()
-            await openPage(entry.pageRel)
+            // The tabs and breadcrumb go with the page, as for any page opened in another section.
+            await goToPage(entry.pageRel)
           }
           const cur = pageRef.current
           if (!cur) return
@@ -438,6 +445,12 @@ export function App(): JSX.Element {
 
   const loadNotebook = useCallback(
     async (t: NotebookTree): Promise<void> => {
+      // The last notebook's page and place go with it. Drawn with this notebook's tree, its paths
+      // would name sections and pages here (the page list with groups would open them).
+      clearTimers()
+      setPage(null)
+      setSectionRel(null)
+      setGroupRel('')
       setTree(t)
       setTemplateMode(!!t.templates)
       templateModeRef.current = !!t.templates
@@ -863,6 +876,7 @@ export function App(): JSX.Element {
     const p = pageRef.current
     if (!p || !objects.length) return
     objectClipboard.current = { objects: JSON.parse(JSON.stringify(objects)) as CanvasObject[], fromRel: p.relPath, fromRoot: treeRef.current?.root ?? '' }
+    pagesCopiedLast.current = false
     setCanPaste(true)
     setCanPastePicture(objects.some((o) => o.kind === 'image' && o.display !== 'card'))
     // The system clipboard gets a marker, so a paste in a text box can tell whether these objects
@@ -1784,6 +1798,11 @@ export function App(): JSX.Element {
     onAddPage: (sec) => void addPage(sec),
     onAddFromTemplate: (ref, sec) => void addPageFromTemplate(ref, sec),
     onPastePage: (sec) => void pastePage(sec),
+    onPasteKey: (sec) => {
+      if (!copiedPages || !pagesCopiedLast.current || (copiedPages.cut && copiedPages.root !== tree?.root)) return false
+      void pastePage(sec)
+      return true
+    },
     onStartRename: setRenamingRel,
     onRename: (rel, title) => void renamePage(rel, title),
     onCancelRename: () => {
@@ -1798,10 +1817,10 @@ export function App(): JSX.Element {
     },
     onSaveAsTemplate: (p) => setTemplateFor(p),
     onCopyPages: (pages) => {
-      if (treeRef.current) setCopiedPages({ pages, root: treeRef.current.root, cut: false })
+      if (treeRef.current) holdPages(pages, treeRef.current.root, false)
     },
     onCutPages: (pages) => {
-      if (treeRef.current) setCopiedPages({ pages, root: treeRef.current.root, cut: true })
+      if (treeRef.current) holdPages(pages, treeRef.current.root, true)
     },
     onDeletePages: deletePages,
     onSetInactive: (pages, inactive) => void setPagesInactive(pages, inactive),
@@ -2088,8 +2107,8 @@ export function App(): JSX.Element {
               templateMode={templateMode}
               onAddFromTemplate={(ref) => void addPageFromTemplate(ref)}
               onSaveAsTemplate={(p) => setTemplateFor(p)}
-              onCopyPages={(pages) => setCopiedPages({ pages, root: tree.root, cut: false })}
-              onCutPages={(pages) => setCopiedPages({ pages, root: tree.root, cut: true })}
+              onCopyPages={(pages) => holdPages(pages, tree.root, false)}
+              onCutPages={(pages) => holdPages(pages, tree.root, true)}
               cutRels={copiedPages?.cut && copiedPages.root === tree.root ? new Set(copiedPages.pages.map((p) => p.relPath)) : null}
               onDeletePages={deletePages}
               onSetInactive={(pages, inactive) => void setPagesInactive(pages, inactive)}

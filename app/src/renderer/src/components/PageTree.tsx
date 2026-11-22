@@ -2,7 +2,7 @@ import type { JSX, KeyboardEvent as ReactKeyboardEvent, MouseEvent as ReactMouse
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { NotebookTree, PageRef, TreeChild } from '@shared/types'
 import { ancestorsOf, flattenTree, isOpen, openAncestors, pageRange, pruneOverrides, remapOverrides, withOpen, type OpenOverrides, type PageRow } from '@shared/pageTree'
-import { sectionOfPage } from '@shared/treePaths'
+import { remapRelPrefix, sectionOfPage } from '@shared/treePaths'
 import { ContextMenu } from './ContextMenu'
 import { RenameRow, addMenuItems, offeredTemplates, pageMenuItems } from './pageMenus'
 import { GROUP_COLOR, INACTIVE_GREY, containerMenuItems } from './containerMenu'
@@ -31,6 +31,12 @@ export interface PageTreeActions {
   onAddPage: (sectionRel: string) => void
   onAddFromTemplate: (ref: string, sectionRel: string) => void
   onPastePage: (sectionRel: string) => void
+  /**
+   * Ctrl+V (Cmd+V) on a row: paste the copied or cut pages into this section when pages were copied
+   * after any objects, and say whether it did. Otherwise the key goes on to the page, which pastes
+   * the objects copied last.
+   */
+  onPasteKey: (sectionRel: string) => boolean
   onStartRename: (rel: string) => void
   onRename: (rel: string, title: string) => void
   onCancelRename: () => void
@@ -211,10 +217,13 @@ function PageTreeView({ tree, activeRel, renamingRel, cutRels, copiedPageTitle, 
     saveOpenOverrides(notebookId, overrides)
   }, [notebookId, overrides])
   // A section or group renamed or moved takes its open state, and that of everything in it, along.
+  // The last one is kept, to tell the open page following it there from another page opened.
+  const lastRemap = useRef<{ from: string; to: string } | null>(null)
   useEffect(
     () =>
       onOpenStateRemap((id, from, to) => {
         if (id !== notebookId) return false
+        lastRemap.current = { from, to }
         setOverrides((o) => remapOverrides(o, from, to))
         return true
       }),
@@ -237,12 +246,15 @@ function PageTreeView({ tree, activeRel, renamingRel, cutRels, copiedPageTitle, 
   // When another page is opened (from this list, a search, a new page, undo), the sections and
   // groups that hold it open and it scrolls into view; done while drawing, so the selection below
   // sees the open page among the rows straight away. The same page renamed or moved within its
-  // section (its folder follows its name) is not another page: rows the user folded stay folded.
+  // section (its folder follows its name), or carried along by its section or group being renamed
+  // or moved, is not another page: rows the user folded stay folded.
   const revealRel = useRef<string | null>(null)
   const [seen, setSeen] = useState<{ rel: string | null; id: string | null } | undefined>(undefined)
   if (seen === undefined || seen.rel !== activeRel) {
     const id = activeRel ? (pageIds.get(activeRel) ?? null) : null
-    const samePage = !!seen?.rel && !!activeRel && sectionOfPage(seen.rel) === sectionOfPage(activeRel) && (id === null || id === seen.id)
+    const moved = lastRemap.current
+    const carried = !!seen?.rel && !!activeRel && !!moved && remapRelPrefix(seen.rel, moved.from, moved.to) === activeRel
+    const samePage = carried || (!!seen?.rel && !!activeRel && sectionOfPage(seen.rel) === sectionOfPage(activeRel) && (id === null || id === seen.id))
     setSeen({ rel: activeRel, id: id ?? (samePage ? (seen?.id ?? null) : null) })
     if (activeRel && !samePage) {
       setOverrides((o) => openAncestors(o, tree.children, activeRel))
@@ -279,14 +291,17 @@ function PageTreeView({ tree, activeRel, renamingRel, cutRels, copiedPageTitle, 
     else if (y + ROW_HEIGHT > body.scrollTop + body.clientHeight) body.scrollTop = y + ROW_HEIGHT - body.clientHeight
     measure()
   }
+  // In the drawing where the open page changed (its ancestors, opened above, are in the rows by
+  // then), and only then: a reveal left waiting would scroll the list later, on some unrelated fold
+  // or save, away from where the user is looking.
   useLayoutEffect(() => {
     const rel = revealRel.current
-    const i = rel ? rowIndex.get(rel) : undefined
-    if (i === undefined) return
+    if (!rel) return
     revealRel.current = null
-    scrollToIndex(i)
+    const i = rowIndex.get(rel)
+    if (i !== undefined) scrollToIndex(i)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rowIndex])
+  }, [rowIndex, activeRel])
 
   // Selected pages, as in the page list: a click selects one page and opens it; Ctrl-click (Cmd-click
   // on a Mac) adds or removes one; Shift-click selects the pages shown from the last click, across
@@ -483,8 +498,10 @@ function PageTreeView({ tree, activeRel, renamingRel, cutRels, copiedPageTitle, 
     } else if (key === 'F2' && !mod) {
       if (row.kind === 'page') actions.current.onStartRename(row.rel)
       else actions.current.onRenameContainer(row.rel)
-    } else if ((key === 'Delete' || key === 'Backspace') && !mod) {
-      if (row.kind === 'page') actions.current.onDeletePages(selectedPages(row.page))
+    } else if ((key === 'Delete' || key === 'Backspace') && !(mod && e.shiftKey)) {
+      // With Ctrl or Cmd too (Cmd+Backspace deletes in the Finder): the page's selected objects never
+      // hear it. Ctrl/Cmd+Shift+Backspace is left to Edit > Delete Selected Object.
+      if (row.kind === 'page' && !e.altKey) actions.current.onDeletePages(selectedPages(row.page))
     } else if (key === 'ContextMenu' || (key === 'F10' && e.shiftKey)) {
       const r = target.getBoundingClientRect()
       if (row.kind === 'page') openPageMenu(r.left + 24, r.bottom, row.rel)
@@ -492,8 +509,10 @@ function PageTreeView({ tree, activeRel, renamingRel, cutRels, copiedPageTitle, 
     } else if (mod && !e.altKey && !e.shiftKey && (key === 'c' || key === 'x')) {
       if (row.kind === 'page') (key === 'c' ? actions.current.onCopyPages : actions.current.onCutPages)(selectedPages(row.page))
     } else if (mod && !e.altKey && !e.shiftKey && key === 'v') {
+      // Pages copied after any objects paste into this row's section; otherwise the key goes on to
+      // the page, which pastes the objects copied last (as from the usual page list).
       const into = row.kind === 'page' ? row.sectionRel : row.kind === 'section' ? row.rel : null
-      if (into && copiedPageTitle) actions.current.onPastePage(into)
+      handled = !!into && actions.current.onPasteKey(into)
     } else handled = false
     if (handled) {
       e.preventDefault()

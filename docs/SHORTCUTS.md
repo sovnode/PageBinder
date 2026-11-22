@@ -27,7 +27,7 @@
 
 ## In the page list with groups
 
-With View > Show Groups in Page List ticked, click a row in the page list first, then:
+With View > Show Groups in Page List ticked, click a row in the page list first, then use the keys below. Clicking the page gives the keys back to the page.
 
 | Action | macOS | Windows |
 |---|---|---|
@@ -38,7 +38,7 @@ With View > Show Groups in Page List ticked, click a row in the page list first,
 | Open a page; fold or unfold a group or section | Enter or Space | same |
 | Select several pages | Shift+Up / Shift+Down; Cmd-click or Shift-click | Shift+Up / Shift+Down; Ctrl-click or Shift-click |
 | Rename | F2 | F2 |
-| Delete the selected pages (asks first) | Delete or Backspace | Delete |
+| Delete the selected pages (asks first) | Delete, Backspace, or Cmd+Backspace | Delete |
 | Copy / cut the selected pages | Cmd+C / Cmd+X | Ctrl+C / Ctrl+X |
-| Paste copied or cut pages into that row's section | Cmd+V | Ctrl+V |
+| Paste copied or cut pages into that row's section (when pages were copied after anything on a page; otherwise the copied objects go onto the page) | Cmd+V | Ctrl+V |
 | Right-click menu of the row | Shift+F10 | Shift+F10 or the Menu key |

@@ -449,6 +449,11 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   const feed = await createSection(root, suppliers, 'Feed', '#EF9F27')
   const feedOrder = await createPage(root, feed, 'Feed order')
   const feedBill = await createPage(root, feed, 'Feed bill')
+  // A long section, so the list has to scroll.
+  const zoo = await createGroup(root, '', 'Zoo')
+  const pens = await createSection(root, zoo, 'Pens', '#7F77DD')
+  const penPages: string[] = []
+  for (let n = 1; n <= 50; n++) penPages.push((await createPage(root, pens, `Pen ${String(n).padStart(2, '0')}`)).relPath)
   const archive = await createGroup(root, '', 'Archive')
   const past = await createSection(root, archive, 'Past')
   await createPage(root, past, 'Past page')
@@ -482,8 +487,8 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   const treeWidth = (await page.locator('.page-tree').boundingBox())!.width
   assert(Math.abs(treeWidth - 300) <= 2 && treeWidth > listWidth, `the list is about 300 px wide in this view (${treeWidth}, was ${listWidth})`)
   const top = await page.locator('.page-tree [role=treeitem][aria-level="1"]').evaluateAll((els) => els.map((el) => `${el.querySelector('.tree-name')?.textContent}${el.classList.contains('inactive') ? ' (inactive)' : ''}`))
-  assert(JSON.stringify(top) === JSON.stringify(['Clients', 'Inbox', 'Suppliers', 'Archive (inactive)', 'Old notes (inactive)']), `the notebook's sections and groups, A to Z, inactive last (${top.join(', ')})`)
-  for (const g of [clients, suppliers, archive]) assert((await expanded(page, g)) === 'false', `group ${g} starts closed`)
+  assert(JSON.stringify(top) === JSON.stringify(['Clients', 'Inbox', 'Suppliers', 'Zoo', 'Archive (inactive)', 'Old notes (inactive)']), `the notebook's sections and groups, A to Z, inactive last (${top.join(', ')})`)
+  for (const g of [clients, suppliers, zoo, archive]) assert((await expanded(page, g)) === 'false', `group ${g} starts closed`)
   assert((await expanded(page, old)) === 'false', 'a section of the notebook’s own starts closed')
   assert((await expanded(page, inbox)) === 'true' && (await treeRow(page, `${inbox}/Inbox note.page`).getAttribute('aria-current')) === 'page', 'the open page’s section opens, the open page marked')
   assert((await treeRow(page, jane).count()) === 0 && (await treeRow(page, feed).count()) === 0, 'nothing inside a closed group is listed')
@@ -592,7 +597,57 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   await p2.locator('.dialog button', { hasText: 'Cancel' }).click()
   await p2.waitForSelector('.dialog', { state: 'detached' })
   assert((await treeRow(p2, feedOrder.relPath).count()) === 1, 'the page is still there after Cancel')
+  // Ctrl+Backspace (Cmd+Backspace, as in the Finder) too: the page, never the page's selected objects.
+  const keepMe = p2.locator('.text-container', { hasText: 'Keep me' })
+  await keepMe.locator('.container-handle').click()
+  await p2.waitForSelector('.text-container.selected')
+  await treeRow(p2, feedOrder.relPath).focus()
+  await p2.keyboard.press(`${mod}+Backspace`)
+  await p2.locator('.dialog', { hasText: 'Delete page' }).waitFor({ timeout: 3000 })
+  assert((await p2.locator('.text-container').count()) === boxes, `${mod}+Backspace in the list leaves the selected text box alone`)
+  await p2.locator('.dialog button', { hasText: 'Cancel' }).click()
+  await p2.waitForSelector('.dialog', { state: 'detached' })
   step('Delete in the list asks about the page and leaves the selected text box alone')
+
+  // Ctrl+V (Cmd+V) on a row pastes pages only when pages were copied after any objects; otherwise the
+  // objects copied last go onto the page, as from the usual page list. A page copied earlier waits.
+  await treeRow(p2, feedBill.relPath).click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Copy page$/ }).click()
+  await keepMe.locator('.container-handle').click()
+  await p2.waitForSelector('.text-container.selected')
+  await p2.keyboard.press(`${mod}+c`)
+  const feedPages = (): Promise<number> => p2.locator('.page-tree .tree-page').evaluateAll((els, sec) => els.filter((el) => (el as HTMLElement).dataset['rel']!.startsWith(`${sec}/`)).length, feed)
+  const feedCount = await feedPages()
+  await treeRow(p2, feedBill.relPath).click()
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', feedBill.relPath)
+  assert((await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset['rel'])) === feedBill.relPath, 'the clicked row has the keyboard')
+  await p2.keyboard.press(`${mod}+v`)
+  await p2.locator('.text-container', { hasText: 'Keep me' }).waitFor({ timeout: 3000 })
+  await p2.waitForTimeout(300)
+  assert((await feedPages()) === feedCount, `no page was pasted (${await feedPages()} pages in Feed, were ${feedCount})`)
+  // Pages copied last: the same key pastes them into the row's section (and undo takes the copy away).
+  await treeRow(p2, feedBill.relPath).click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Copy page$/ }).click()
+  await treeRow(p2, feedBill.relPath).focus()
+  await p2.keyboard.press(`${mod}+v`)
+  await p2.waitForFunction(({ sec, n }) => Array.from(document.querySelectorAll<HTMLElement>('.page-tree .tree-page')).filter((el) => el.dataset['rel']!.startsWith(`${sec}/`)).length === n, { sec: feed, n: feedCount + 1 })
+  await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await p2.keyboard.press(`${mod}+z`)
+  await p2.waitForFunction(({ sec, n }) => Array.from(document.querySelectorAll<HTMLElement>('.page-tree .tree-page')).filter((el) => el.dataset['rel']!.startsWith(`${sec}/`)).length === n, { sec: feed, n: feedCount })
+  step('Ctrl+V on a row pastes the objects copied last onto the page, and pages only when they were copied last')
+
+  // A press on a picture, shape, or a text box's frame takes the keyboard from the list: Delete then
+  // removes the selected object, as with the usual page list, and asks nothing about the page.
+  await treeRow(p2, feedOrder.relPath).click()
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', feedOrder.relPath)
+  await keepMe.locator('.container-handle').click()
+  await p2.waitForSelector('.text-container.selected')
+  await p2.keyboard.press('Delete')
+  await keepMe.waitFor({ state: 'detached', timeout: 3000 })
+  await p2.waitForTimeout(300)
+  assert((await p2.locator('.dialog').count()) === 0, 'no question about deleting the page')
+  assert((await treeRow(p2, feedOrder.relPath).count()) === 1, 'the page is still there')
+  step('after a click in the list, a text box selected by its frame is deleted by Delete, and the page is not')
 
   // A group renamed from its row's menu keeps its open and closed rows, and those inside it.
   await treeRow(p2, clients).click({ button: 'right' })
@@ -608,6 +663,127 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   assert((await treeRow(p2, feedOrder.relPath).getAttribute('aria-current')) === 'page', 'the open page elsewhere stays open')
   step('a group renamed from its row’s menu keeps its open and closed rows')
 
+  // The group holding the open page, folded and then renamed, stays folded: the page only changed path.
+  const keptRows = async (): Promise<{ open?: string[]; closed?: string[] }> => JSON.parse((await p2.evaluate((id) => localStorage.getItem(`pagebinder.pageTree.${id}`), notebookId)) ?? '{}') as { open?: string[]; closed?: string[] }
+  await treeRow(p2, suppliers).click()
+  assert((await expanded(p2, suppliers)) === 'false', 'the group holding the open page folds')
+  await treeRow(p2, suppliers).click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Rename…$/ }).click()
+  await p2.locator('.dialog input').fill('Vendors')
+  await p2.locator('.dialog button[type=submit]').click()
+  await p2.waitForSelector('.dialog', { state: 'detached' })
+  await treeRow(p2, 'Vendors').waitFor()
+  await p2.waitForFunction(() => document.querySelector('.crumb.current')?.textContent === 'Vendors')
+  await p2.waitForTimeout(300)
+  assert((await expanded(p2, 'Vendors')) === 'false', `the renamed group stays folded (${await expanded(p2, 'Vendors')})`)
+  assert(!(await keptRows()).open?.includes('Vendors'), `the renamed group is not kept as open (${JSON.stringify(await keptRows())})`)
+  assert((await p2.locator('.tab.on').innerText()) === 'Feed' && (await p2.locator('.tree-group.holds-open .tree-name').allInnerTexts()).join() === 'Vendors', 'the page stays open in it, and the folded group is marked as holding it')
+  const vendorsOrder = `Vendors/Feed/${feedOrder.relPath.split('/').pop()!}`
+  const vendorsBill = `Vendors/Feed/${feedBill.relPath.split('/').pop()!}`
+  step('the group holding the open page, folded and renamed, stays folded')
+
+  // Undo of a change on a page in another section opens that page with the tabs and breadcrumb, and
+  // the list scrolls to it although its group and section are open already; it does not jump there
+  // later, when something unrelated changes.
+  const body = p2.locator('.page-tree .page-list-body')
+  const lastPen = penPages[penPages.length - 1]!
+  await treeRow(p2, zoo).click()
+  assert((await expanded(p2, zoo)) === 'true' && (await expanded(p2, pens)) === 'true', 'the long group opens')
+  await body.evaluate((el) => {
+    el.scrollTop = el.scrollHeight
+  })
+  await treeRow(p2, lastPen).click()
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', lastPen)
+  await p2.waitForFunction(() => document.querySelector('.tab.on')?.textContent === 'Pens')
+  await p2.locator('.canvas').click({ button: 'right', position: { x: 200, y: 300 } })
+  await p2.locator('.context-item', { hasText: /^Text box$/ }).click()
+  await p2.waitForTimeout(250)
+  await p2.keyboard.type('Undo me')
+  await p2.keyboard.press('Escape')
+  await p2.waitForSelector('.text-container.selected')
+  await body.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  const inboxNote = `${inbox}/Inbox note.page`
+  await treeRow(p2, inboxNote).click()
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', inboxNote)
+  await p2.waitForFunction(() => document.querySelector('.tab.on')?.textContent === 'Inbox')
+  await p2.waitForTimeout(300)
+  assert((await body.evaluate((el) => el.scrollTop)) === 0, `opening a page at the top of the list (which saves the page before) leaves the list there (scrolled to ${await body.evaluate((el) => el.scrollTop)})`)
+  await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await p2.keyboard.press(`${mod}+z`)
+  const tabFollowed = await p2.waitForFunction(() => document.querySelector('.tab.on')?.textContent === 'Pens', null, { timeout: 5000 }).then(
+    () => true,
+    () => false
+  )
+  assert(tabFollowed && (await p2.locator('.crumb.current').innerText()) === 'Zoo', `undo opens the page with the tabs and breadcrumb (tab ${await p2.locator('.tab.on').innerText()}, breadcrumb ${await p2.locator('.crumb.current').innerText()})`)
+  await p2.locator('.text-container', { hasText: 'Undo me' }).waitFor({ state: 'detached', timeout: 3000 })
+  const inSight = (rel: string): Promise<boolean> =>
+    p2.evaluate((r) => {
+      const row = document.querySelector(`.page-tree [data-rel="${r}"]`)
+      const list = document.querySelector('.page-tree .page-list-body')
+      if (!row || !list) return false
+      const a = row.getBoundingClientRect()
+      const b = list.getBoundingClientRect()
+      return a.top >= b.top - 1 && a.bottom <= b.bottom + 1
+    }, rel)
+  await p2.waitForTimeout(200)
+  assert(await inSight(lastPen), 'the list scrolls the page opened by undo into sight')
+  await body.evaluate((el) => {
+    el.scrollTop = 0
+  })
+  await p2.waitForTimeout(200)
+  await treeRow(p2, inbox).click()
+  await p2.waitForTimeout(200)
+  await saveViaMenu(p2)
+  await p2.waitForTimeout(300)
+  assert((await body.evaluate((el) => el.scrollTop)) === 0, `folding a row and saving leave the list where the user put it (scrolled to ${await body.evaluate((el) => el.scrollTop)})`)
+  step('undo of a change on another section’s page opens it with the tabs and breadcrumb, and the list scrolls to it then and only then')
+
+  // A row with the keyboard keeps it when the list scrolls it out of sight. It is still drawn, after
+  // the rows in sight, so it is moved in the page; Chromium keeps the focus on a node moved that way.
+  const topRel = (await p2.locator('.page-tree [role=treeitem]').first().getAttribute('data-rel'))!
+  const secondRel = (await p2.locator('.page-tree [role=treeitem]').nth(1).getAttribute('data-rel'))!
+  await treeRow(p2, topRel).focus()
+  const scrolledTo = await body.evaluate((el) => {
+    el.scrollTop = Math.max(el.clientHeight, 400) + 90
+    return el.scrollTop
+  })
+  await p2.waitForTimeout(300)
+  assert((await treeRow(p2, secondRel).count()) === 0 && (await treeRow(p2, zoo).count()) === 1, `the list scrolled past its first rows, with rows drawn before and after (to ${scrolledTo})`)
+  assert((await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset['rel'])) === topRel, 'the first row still has the keyboard')
+  await p2.keyboard.press('ArrowDown')
+  assert((await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.dataset['rel'])) === secondRel, 'Down still moves to the next row')
+  step('a row with the keyboard keeps it when the list scrolls it out of sight')
+
+  // Opening another notebook of the same shape: the rows that held the page open here stay as that
+  // notebook left them (here, folded and not kept as open).
+  await treeRow(p2, 'Vendors').click()
+  await treeRow(p2, vendorsOrder).click()
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', vendorsOrder)
+  const other = await createNotebook(base, 'Same shape')
+  const otherId = (JSON.parse(await fs.readFile(join(other, 'notebook.json'), 'utf8')) as NotebookMeta).id
+  const otherInbox = await createSection(other, '', 'Inbox', '#378ADD')
+  const otherNote = await createPage(other, otherInbox, 'Other note')
+  const otherVendors = await createGroup(other, '', 'Vendors')
+  const otherFeed = await createSection(other, otherVendors, 'Feed')
+  await createPage(other, otherFeed, 'Feed order')
+  const openFolder = async (folder: string): Promise<void> => {
+    await again.app.evaluate(({ ipcMain }, f: string) => {
+      ipcMain.removeHandler('notebook:pickFolder')
+      ipcMain.handle('notebook:pickFolder', () => f)
+    }, folder)
+    await menu(again.app, 'menu:openNotebook')
+  }
+  await openFolder(other)
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', otherNote.relPath)
+  await p2.waitForTimeout(300)
+  const otherKept = JSON.parse((await p2.evaluate((id) => localStorage.getItem(`pagebinder.pageTree.${id}`), otherId)) ?? '{}') as { open?: string[] }
+  assert((await expanded(p2, otherVendors)) === 'false' && !otherKept.open?.includes(otherVendors), `the other notebook's group of the same name stays folded and is not kept as open (${await expanded(p2, otherVendors)}, ${JSON.stringify(otherKept)})`)
+  await openFolder(root)
+  await p2.waitForFunction((rel) => document.querySelector(`[data-rel="${rel}"]`)?.getAttribute('aria-current') === 'page', vendorsOrder)
+  step('another notebook of the same shape opens with its own rows, untouched by the page open before')
+
   // Unticked: the page list is back as it was, for the open page's section; the default is restored.
   await saveViaMenu(p2)
   await clickViewItem(again.app, 'groupsInPageList')
@@ -618,6 +794,28 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   assert(await savedView(userData, 'groupsInPageList', false), 'view-settings.json says groupsInPageList false again')
   assert((await viewItem(again.app, 'groupsInPageList'))?.checked === false, 'the checkbox is unticked')
   step('unticked, the page list is back as before, and the default is restored')
+
+  // A draft for a page sent while its group's folder is being renamed waits for the folder, and one
+  // still naming the old folder afterwards is followed to the new one. (Last, because the window is
+  // not told of this rename.)
+  const billDoc = JSON.parse(await fs.readFile(join(root, vendorsBill, 'page.json'), 'utf8')) as PageDoc
+  const race = await p2.evaluate(
+    async ({ rel, doc }) => {
+      const [moved, during] = await Promise.allSettled([window.pagebinder.section.rename('Vendors', 'Vendors2'), window.pagebinder.page.saveDraft(rel, doc)])
+      const after = await window.pagebinder.page.saveDraft(rel, doc).then(
+        () => 'ok',
+        (e: unknown) => String(e)
+      )
+      return { moved: moved.status === 'fulfilled' ? moved.value.rel : String(moved.reason), during: during.status === 'fulfilled' ? 'ok' : String(during.reason), after }
+    },
+    { rel: vendorsBill, doc: billDoc }
+  )
+  const draftThere = await fs.stat(join(root, 'Vendors2', 'Feed', vendorsBill.split('/').pop()!, 'page.json.autosave')).then(
+    () => true,
+    () => false
+  )
+  assert(race.moved === 'Vendors2' && race.during === 'ok' && race.after === 'ok' && draftThere, `drafts sent during and after the rename land in the renamed folder (${JSON.stringify(race)}, draft there: ${draftThere})`)
+  step('a page’s draft sent while its group is renamed, or naming the old folder, is kept in the new folder')
   await again.app.close()
 }
 
