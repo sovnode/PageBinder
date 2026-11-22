@@ -103,7 +103,12 @@ function createWindow(): BrowserWindow {
     const second = displays.find((d) => d.id !== primary.id)
     if (second) {
       const { x, y, width, height } = second.workArea
-      win.setBounds({ x: x + Math.max(0, Math.floor((width - 1280) / 2)), y: y + Math.max(0, Math.floor((height - 860) / 2)), width: Math.min(1280, width), height: Math.min(860, height) })
+      const bounds = { x: x + Math.max(0, Math.floor((width - 1280) / 2)), y: y + Math.max(0, Math.floor((height - 860) / 2)), width: Math.min(1280, width), height: Math.min(860, height) }
+      win.setBounds(bounds)
+      // Windows rescales a window that moves to a display with another scale factor (from 150% to
+      // 125% it shrank 1280x860 to 1068x718, and clicks the tests aim near the bottom missed the
+      // window), so the size is set again once the window is on the second display.
+      win.setBounds(bounds)
     }
   }
   win.webContents.setWindowOpenHandler(({ url }) => {
