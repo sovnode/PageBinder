@@ -22,4 +22,23 @@
 | Page history | Cmd+Shift+H | Ctrl+Shift+H |
 | Zoom in / out / reset | Cmd+= / Cmd+- / Cmd+0, or Ctrl+wheel, or pinch | Ctrl+= / Ctrl+- / Ctrl+0, or Ctrl+wheel |
 | Page border / grid | Cmd+Shift+B / Cmd+Shift+G | Ctrl+Shift+B / Ctrl+Shift+G |
+| Full screen (on and off) | Ctrl+Cmd+F | F11; in full screen, also rest the pointer at the top edge and click Exit full screen |
 | Move between table cells | Tab / Shift+Tab; Tab in the last cell adds a row | same |
+
+## In the page list with groups
+
+With View > Show Groups in Page List ticked, click a row in the page list first, then:
+
+| Action | macOS | Windows |
+|---|---|---|
+| Move up or down the list | Up / Down | same |
+| First or last row | Home / End (Fn+Left / Fn+Right) | Home / End |
+| Unfold a group or section; on an open one, go to its first row | Right | same |
+| Fold a group or section; on a page or a folded row, go to the row that holds it | Left | same |
+| Open a page; fold or unfold a group or section | Enter or Space | same |
+| Select several pages | Shift+Up / Shift+Down; Cmd-click or Shift-click | Shift+Up / Shift+Down; Ctrl-click or Shift-click |
+| Rename | F2 | F2 |
+| Delete the selected pages (asks first) | Delete or Backspace | Delete |
+| Copy / cut the selected pages | Cmd+C / Cmd+X | Ctrl+C / Ctrl+X |
+| Paste copied or cut pages into that row's section | Cmd+V | Ctrl+V |
+| Right-click menu of the row | Shift+F10 | Shift+F10 or the Menu key |

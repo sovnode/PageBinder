@@ -10,6 +10,30 @@ versions before it. Nothing ever needs converting.
 Version 1.2.6 - in development (not yet released)
 -------------------------------------------------
 
+- Web addresses you type or paste stay plain text. PageBinder no longer
+  turns them into links, and text typed straight after a link is no longer
+  part of it. Links already in your pages, and links in pasted email or web
+  content, are kept and print as before.
+- Right-click a link, or highlighted text that includes one, and choose
+  Remove link. The link is taken off and the text stays.
+- Windows: in full screen, rest the pointer at the very top of the screen
+  to show a bar with an Exit full screen button. Entering full screen shows
+  a short reminder that F11 or the top edge leads back out. Before, F11 was
+  the only way out, because full screen hides the menu bar. macOS is
+  unchanged.
+- The page is now centred in the window, beside the page list. To keep it
+  at the left as before, choose View > Align Page Left. The choice is kept
+  on this computer, for every notebook. Where things sit on the page, and
+  how it prints, is unchanged.
+- View > Show Groups in Page List shows the whole notebook in the page
+  list: section groups and sections fold and unfold, and several groups
+  can be open at once, so the pages of two groups can be seen together.
+  Click a page to open it wherever it is; the tabs follow it. PageBinder
+  remembers which groups are open, for each notebook, on this computer.
+  It is off until you turn it on.
+- Renaming or moving the open section keeps its page open, and renaming
+  another section leaves you on the page you were on.
+
 
 Version 1.2.5 - 7 November 2026
 -------------------------------

@@ -6,13 +6,13 @@ Your notebooks are ordinary folders that PageBinder never moves. Uninstalling th
 
 1. Quit PageBinder.
 2. Drag PageBinder from the Applications folder to the Trash.
-3. Optionally remove the app's settings folder, which holds only the recent-notebooks list and the Templates notebook: `~/Library/Application Support/PageBinder`.
+3. Optionally remove the app's settings folder, which holds the recent-notebooks list, the View menu choices (`view-settings.json`), and the Templates notebook: `~/Library/Application Support/PageBinder`.
 
 ## Windows
 
 1. Quit PageBinder.
 2. Settings > Apps > Installed apps > PageBinder > Uninstall (on Windows 10: Settings > Apps > Apps & features). This removes the program files and the Start menu and desktop shortcuts.
-3. Optionally remove `%APPDATA%\PageBinder`, which holds only the recent-notebooks list and the Templates notebook.
+3. Optionally remove `%APPDATA%\PageBinder`, which holds the recent-notebooks list, the View menu choices (`view-settings.json`), and the Templates notebook.
 
 ## What is safe to delete inside a notebook
 

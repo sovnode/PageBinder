@@ -68,15 +68,29 @@ The default layout is the classic arrangement:
 - **Breadcrumb** beneath the toolbar showing the notebook and the current section group path, with an up arrow. Only the current location in the hierarchy is shown.
 - **Section tabs** in a single horizontal row showing only the sections in the current section group. Each tab carries its section color as a colored top edge. Nested section groups appear in the same row as a tab with a folder icon; clicking one descends a level and adds a crumb to the breadcrumb. The row never grows beyond one line no matter how deep the nesting.
 - **Page list** as a vertical panel on the right, showing the pages of the current section with last edited date, subpages indented, and an add page control. Long lists scroll.
-- **Page canvas** filling the remaining space. Everything in the canvas is printable content; everything above and beside it is chrome and never prints.
+- **Page canvas** filling the remaining space, with the paper centred in it (section 5.2). Everything in the canvas is printable content; everything above and beside it is chrome and never prints.
 
-An alternative layout with pages as a third horizontal tab strip (section groups, sections, pages stacked) is available as a setting. Both layouts use the same data and can be switched at runtime.
+**Groups in the page list** (View > Show Groups in Page List, a checkbox, off by default, since 1.2.6). The page list, about 300 px wide in this view, shows the whole notebook as one folding list instead of the current section's pages, headed "Sections and pages" with a Collapse all button:
+
+- Rows follow the tree's order: sections and groups A to Z with inactive ones last and grey, pages in their own order. Group rows show a folder icon, the name, and the number of pages inside; a click folds or unfolds the group and never moves the tabs or breadcrumb. Several groups can be open at once.
+- Sections are headings with their colour, name, page count, and a + that adds a page to that section (or offers its templates and Paste page here). A click on the heading folds its pages. Sections at the notebook's own level appear in their A to Z place.
+- Groups start closed, sections inside a group start open, and the notebook's own sections start closed. When the open page changes, the groups and section that hold it open by themselves and its row scrolls into view; only then, so the user can fold them again. The groups and section holding the open page show their names in bold.
+- Clicking a page opens it wherever it is, and the section tabs and breadcrumb move to its section. Page rows keep the usual page list's right-click menu, multi-select (also across sections), inactive and cut marks, and naming in place; group and section rows get the tabs' right-click menu. The keyboard moves through the list (see `docs/SHORTCUTS.md`).
+- Which rows are open is remembered per notebook on this computer, in the window's local storage, never in the notebook, and follows a renamed or moved group or section.
+
+The section tabs and breadcrumb stay as they are in both views. An alternative layout with pages as a third horizontal tab strip was described here earlier as a setting; it has not been built.
+
+**Full screen.** View > Toggle Full Screen (F11 on Windows, Ctrl+Cmd+F on macOS) is the only full-screen menu item. On Windows the menu bar and title bar are hidden in full screen, so the window offers its own way out: the pointer resting at the very top edge brings a small bar with an Exit full screen button and the hint F11, and entering full screen shows that bar for a few seconds with "Press F11 or move the pointer to the top to exit full screen". The bar sits above dialogs and menus and works on the Welcome and error screens too. macOS shows its own menu bar at the top in full screen, so no bar is added there. Escape does not leave full screen.
 
 ### 5.2 Page canvas
 
 A page is a freeform canvas, as in OneNote. Text containers, tables, images, attachment cards, and drawings can be placed anywhere on the canvas by dragging, including outside the printable area. The canvas grows as far as content is placed in any direction. The canvas is blank: it carries no title block or date line. The page name lives in the page list, where a new page opens an inline rename as soon as it is created and any page can be renamed by double-clicking it. Created and modified times are shown in the page list and the page's details, and can be printed in the header or footer (section 9) when wanted.
 
-**Printable area.** Each page has a paper size, orientation, and margins (section 9). The canvas shows two guides, each switchable from the View menu and remembered per notebook:
+**Position in the window.** The paper is centred horizontally in the space beside the page list, with or without the page border (since 1.2.6). View > Align Page Left, a checkbox, puts it at the left, laid out exactly as in 1.2.5. When the page is zoomed wider than the window, it starts at the left and scrolls sideways. Only the screen changes: objects are positioned from the paper's corner, so `page.json`, `page.html`, and printing are the same either way.
+
+Both View checkboxes, Align Page Left and Show Groups in Page List, are settings of this computer, not of a notebook or page. They are kept in `view-settings.json` in the app's settings folder; a missing or damaged file means centred and the usual page list. Start fresh sets the file aside with the app's other settings.
+
+**Printable area.** Each page has a paper size, orientation, and margins (section 9). The canvas shows two guides, the sheet outline and the margins, shown or hidden together with View > Toggle Page Border and saved with each page (since 1.1.3; View > Toggle Grid adds a grid, also saved with the page):
 
 - **Page border**: the outline of the sheet, with the canvas beyond it lightly shaded so it is obvious what is off the paper.
 - **Margins**: a dashed rectangle inside the border showing the printable region.
@@ -105,7 +119,7 @@ A scope control selects this section, this notebook, or all open notebooks. Choo
 - Tables: insert, add and remove rows and columns, merge and split cells, column widths and row heights by dragging or by value, cell fill, and per-side borders (none, thin, medium, thick) for a cell or a highlighted group of cells. All table editing is in the cell right-click menu. New tables are plain with no header row.
 - Images: insert from file, paste from clipboard, or drag and drop; resize, align, and caption.
 - Image display mode: every image is either rendered in place or shown as an attachment card. Common browser-displayable formats default to rendered; very large images and formats browsers cannot show, such as TIFF, HEIC, and RAW camera files, default to a card. Right-click switches an image between the two at any time without touching the file on disk. A notebook setting chooses the default for dropped images, and a modifier key held during a drop forces the other mode.
-- Links to other pages within the same or another notebook, and to external URLs.
+- Links: PageBinder makes no links itself. Web addresses typed or pasted stay plain text, and text typed at the end of a link stays outside it (since 1.2.6; earlier versions linked an address as it was typed). Links that arrive with pasted email or web content, and links in pages from earlier versions, are kept, saved, and printed as before; a click in the editor does not open them. Right-clicking a link, or highlighted text that touches one, offers Remove link, which takes each such link off in full, keeps its text, and is one undo step. Links to other pages are not built.
 - To-do checkboxes. Paragraph tags were built and then removed at the owner's request on 22 September 2026.
 - Attachments: see section 7.
 - Undo and redo: text edits within each text box, and a page-level history for creating, deleting, moving, resizing, and page setup, one step per drag.
