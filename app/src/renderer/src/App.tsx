@@ -36,6 +36,8 @@ import { isImageFile, clampZoom, type CanvasCommands, type ChangeOpts } from './
 import { textImageNames, renameTextImages } from '@shared/render/textImage'
 import type { AnchoredPicture } from '@shared/types'
 import { textAreaWidth, TEXT_BOX_INSET } from '@shared/render/anchoredPictures'
+import { applyLink, linkTargetFromSelection, type LinkTarget } from './links'
+import { normaliseAddress } from '@shared/linkAddress'
 
 interface PageState {
   relPath: string
@@ -120,6 +122,8 @@ export function App(): JSX.Element {
   const [matchCount, setMatchCount] = useState(0)
   const [error, setError] = useState<string | null>(null)
   const [dialog, setDialog] = useState<DialogSpec | null>(null)
+  const dialogRef = useRef(dialog)
+  dialogRef.current = dialog
   const [renamingRel, setRenamingRel] = useState<string | null>(null)
 
   const pageRef = useRef<PageState | null>(null)
@@ -1441,6 +1445,42 @@ export function App(): JSX.Element {
   }
   const stepMatch = (delta: number): void => setSearch((s) => (s && matchCount ? { ...s, active: (s.active + delta + matchCount) % matchCount } : s))
 
+  /** Add link or Edit link: Text to show and Address, as Office's Insert Hyperlink (see links.ts). */
+  const linkDialog = useCallback((target: LinkTarget): void => {
+    setDialog({
+      kind: 'link',
+      title: target.link ? 'Edit link' : 'Add link',
+      text: target.text,
+      fixedText: target.fixedText,
+      address: target.link?.href ?? '',
+      submitLabel: target.link ? 'Save' : 'Add',
+      onSubmit: (text, address) => {
+        const checked = normaliseAddress(address)
+        if (!checked.ok) return checked.message
+        try {
+          applyLink(target, text, checked.href, address.trim())
+        } catch (err) {
+          fail(err)
+        }
+        return null
+      },
+      onCancel: () => {
+        if (!target.editor.isDestroyed) target.editor.view.focus()
+      }
+    })
+  }, [])
+
+  /**
+   * Insert > Link… (Ctrl+K, Cmd+K on macOS): in the text box or table cell with the caret, edit the
+   * link the caret is in, or add one to the highlighted text or at the caret. Elsewhere it says how.
+   */
+  const insertLink = useCallback((): void => {
+    if (dialogRef.current) return
+    const ed = activeEditorRef.current
+    if (ed && !ed.isDestroyed && ed.view.dom.contains(document.activeElement)) linkDialog(linkTargetFromSelection(ed))
+    else setError('To add a link, click in a text box or highlight the text to link, then choose Insert > Link.')
+  }, [linkDialog])
+
   /* ---------- images, page setup, printing ---------- */
 
   function newId(): string {
@@ -1874,6 +1914,7 @@ export function App(): JSX.Element {
         if (!insertTableRef.current()) canvasCommands.current.insertTable()
       }),
       window.pagebinder.onMenu('menu:insertTextBox', () => canvasCommands.current.insertTextBox()),
+      window.pagebinder.onMenu('menu:insertLink', () => insertLink()),
       window.pagebinder.onMenu('menu:pageSetup', () => setPageSetupOpen(true)),
       window.pagebinder.onMenu('menu:printPreview', () => void openPreview()),
       window.pagebinder.onMenu('menu:print', () => void printPage()),
@@ -1890,7 +1931,7 @@ export function App(): JSX.Element {
       window.removeEventListener('blur', onBlur)
       window.removeEventListener('beforeunload', onUnload)
     }
-  }, [addPage, createNotebook, openNotebookFolder, savePage, insertImage, insertFile, openPreview, printPage, exportPdf, undo, redo, openHistory])
+  }, [addPage, createNotebook, openNotebookFolder, savePage, insertImage, insertFile, openPreview, printPage, exportPdf, undo, redo, openHistory, insertLink])
 
   /* ---------- render ---------- */
 
@@ -2052,6 +2093,7 @@ export function App(): JSX.Element {
               onSignature={(ed) => void insertSignature(ed)}
               onPrintout={(o) => void insertPrintout(o)}
               onInsertTextPicture={(id, at) => void insertTextPicture(id, at)}
+              onLinkDialog={linkDialog}
               onChange={onPageChange}
               onAddImages={addImageFiles}
               onAnchorPictures={(id, entries, at) => void anchorPictures(id, entries, at)}

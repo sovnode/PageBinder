@@ -1,12 +1,16 @@
 /**
- * Links in a text box, for the right-click menu's Remove link. PageBinder no longer makes links by
- * itself (see extensions.ts), but links arrive with pasted email or web content, and pages saved by
- * 1.2.5 hold links made as a web address was typed. Remove link takes a link off in full, keeping its
- * text and the text's other formatting.
+ * Links in a text box, as in Microsoft Office: Add link (Insert > Link…, Ctrl+K, or Add link… on the
+ * right-click menu), Edit link, Open link (Ctrl+click, Cmd+click on macOS), Copy link, and Remove
+ * link. PageBinder never makes a link by itself (see extensions.ts), but links arrive with pasted
+ * email or web content, and pages saved by 1.2.5 hold links made as a web address was typed. Every
+ * link is the same link mark 1.2.5 saved, with the same attributes, so 1.2.5 opens pages with new
+ * links unchanged.
  */
 import { getMarkRange, type Editor } from '@tiptap/core'
 import { closeHistory } from '@tiptap/pm/history'
-import { TextSelection } from '@tiptap/pm/state'
+import { Selection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
+import type { Mark, Node as PMNode } from '@tiptap/pm/model'
+import type { EditorView } from '@tiptap/pm/view'
 import { domSelectionRange } from './formatPainter'
 
 /** A whole link, as document positions. */
@@ -15,24 +19,42 @@ export interface LinkRange {
   to: number
 }
 
+/** A whole link and the address it goes to. */
+export interface LinkInfo extends LinkRange {
+  href: string
+}
+
+/** macOS: Cmd+click opens a link and Cmd is the key named in its tip (Ctrl+click is a right-click there). */
+export const IS_MAC = typeof navigator !== 'undefined' && navigator.userAgent.includes('Macintosh')
+
+const hrefOf = (mark: Mark): string => String(mark.attrs['href'] ?? '')
+
 /**
- * The whole link under a right-click, from the element pressed. The browser has already worked out
- * what is under the pointer, so a press beside the link or past the end of its line finds nothing.
+ * The whole link under the pointer, from the element pressed or hovered, with its address. The
+ * browser has already worked out what is under the pointer, so a press beside the link or past the
+ * end of its line finds nothing.
  */
-export function linkAt(editor: Editor, target: Element): LinkRange | null {
+export function linkUnder(view: EditorView, target: Element): LinkInfo | null {
   const a = target.closest('a')
-  const type = editor.schema.marks['link']
-  if (!a || !type || !editor.view.dom.contains(a)) return null
+  const type = view.state.schema.marks['link']
+  if (!a || !type || !view.dom.contains(a)) return null
   let pos: number
   try {
-    pos = editor.view.posAtDOM(a, 0)
+    pos = view.posAtDOM(a, 0)
   } catch {
     return null
   }
-  const $pos = editor.state.doc.resolve(pos)
+  const $pos = view.state.doc.resolve(pos)
   const mark = $pos.parent.childAfter($pos.parentOffset).node?.marks.find((m) => m.type === type)
   // Matching the address keeps a neighbouring link to somewhere else out of the range.
-  return (mark && getMarkRange($pos, type, mark.attrs)) || null
+  const range = mark && getMarkRange($pos, type, mark.attrs)
+  return mark && range ? { ...range, href: hrefOf(mark) } : null
+}
+
+/** The whole link under a right-click (see linkUnder). */
+export function linkAt(editor: Editor, target: Element): LinkRange | null {
+  const link = linkUnder(editor.view, target)
+  return link ? { from: link.from, to: link.to } : null
 }
 
 /**
@@ -49,17 +71,24 @@ export function pressInHighlight(editor: Editor, target: Element, x: number, y: 
   return Array.from(sel.getRangeAt(0).getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
 }
 
+/**
+ * The highlighted text, or the caret, as document ranges. The browser's highlight can be a moment
+ * ahead of the editor's own selection (see domSelectionRange). Highlighted table cells are the
+ * editor's alone, one range per cell.
+ */
+export function highlightedRanges(editor: Editor): LinkRange[] {
+  const { state } = editor
+  const shown = editor.isFocused && state.selection instanceof TextSelection ? domSelectionRange(editor) : null
+  return shown ? [shown] : state.selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos }))
+}
+
 /** Every link the highlighted text touches, each in full; none when nothing is highlighted. */
 export function linksInSelection(editor: Editor): LinkRange[] {
   const { state } = editor
   const type = state.schema.marks['link']
   if (!type) return []
-  // The browser's highlight can be a moment ahead of the editor's own selection (see
-  // domSelectionRange). Highlighted table cells are the editor's alone, one range per cell.
-  const shown = editor.isFocused && state.selection instanceof TextSelection ? domSelectionRange(editor) : null
-  const ranges = shown ? [shown] : state.selection.ranges.map((r) => ({ from: r.$from.pos, to: r.$to.pos }))
   const found = new Map<string, LinkRange>()
-  for (const { from, to } of ranges) {
+  for (const { from, to } of highlightedRanges(editor)) {
     if (from === to) continue
     state.doc.nodesBetween(from, to, (node, pos) => {
       const mark = node.isInline ? node.marks.find((m) => m.type === type) : undefined
@@ -69,6 +98,14 @@ export function linksInSelection(editor: Editor): LinkRange[] {
     })
   }
   return [...found.values()]
+}
+
+/** The address of the link that starts at this position. */
+export function linkHref(editor: Editor, link: LinkRange): string {
+  const type = editor.state.schema.marks['link']
+  const $pos = editor.state.doc.resolve(link.from)
+  const mark = type && $pos.parent.childAfter($pos.parentOffset).node?.marks.find((m) => m.type === type)
+  return mark ? hrefOf(mark) : ''
 }
 
 /** Take these links off their text, as one undo step: a single Ctrl+Z puts them all back. */
@@ -90,4 +127,171 @@ export function removeLinks(editor: Editor, links: LinkRange[]): void {
   // Back into the text at once, so Ctrl+Z straight away reaches this box's undo (the editor's focus
   // command waits for the next frame, and until then Ctrl+Z goes to the page's history).
   view.focus()
+}
+
+/* ---------- the link dialog: Add link and Edit link ---------- */
+
+/**
+ * What the link dialog acts on, taken when it opens: the editor's highlight is not kept while the
+ * dialog has the keyboard, and the text may change meanwhile (Edit > Undo still reaches the box).
+ */
+export interface LinkTarget {
+  editor: Editor
+  /** The document when the dialog opened, to make sure the text is still where it was. */
+  doc: PMNode
+  /** The text the link goes on; a single empty range is the caret, where the link's text goes in. */
+  ranges: LinkRange[]
+  /** The link being edited, and its address. */
+  link?: LinkInfo
+  /**
+   * The text, offered as Text to show: highlighted text within one paragraph that is all text, the
+   * link's text, or '' at the caret. Null when the highlight spans paragraphs or cells or holds a
+   * picture; the address then goes on all of its text as it is.
+   */
+  text: string | null
+  /** The highlighted text, shown read-only when it is not offered as Text to show. */
+  fixedText?: string
+}
+
+/** The text between two positions when it lies within one paragraph and holds nothing but text. */
+function plainText(doc: PMNode, { from, to }: LinkRange): string | null {
+  const $from = doc.resolve(from)
+  if (!$from.sameParent(doc.resolve(to)) || !$from.parent.isTextblock) return null
+  let onlyText = true
+  doc.nodesBetween(from, to, (node) => {
+    if (node.isInline && !node.isText) onlyText = false
+    return onlyText
+  })
+  return onlyText ? doc.textBetween(from, to) : null
+}
+
+const shortText = (s: string): string => (s.length > 200 ? `${s.slice(0, 199)}…` : s)
+
+function hasText(doc: PMNode, { from, to }: LinkRange): boolean {
+  let found = false
+  doc.nodesBetween(from, to, (node) => {
+    if (node.isText) found = true
+    return !found
+  })
+  return found
+}
+
+/** The link holding this whole range; for the caret, a link on both sides of it (not one it only touches). */
+function linkAround(state: EditorState, from: number, to: number): LinkInfo | null {
+  const type = state.schema.marks['link']
+  if (!type) return null
+  const $from = state.doc.resolve(from)
+  const after = $from.nodeAfter?.marks.find((m) => m.type === type)
+  if (!after) return null
+  if (from === to && !$from.nodeBefore?.marks.some((m) => m.eq(after))) return null
+  const range = getMarkRange($from, type, after.attrs)
+  return range && range.from <= from && to <= range.to ? { ...range, href: hrefOf(after) } : null
+}
+
+/** Edit this link: its text and its address. */
+export function editLinkTarget(editor: Editor, link: LinkInfo): LinkTarget {
+  const doc = editor.state.doc
+  const text = plainText(doc, link)
+  return { editor, doc, ranges: [{ from: link.from, to: link.to }], link, text, ...(text === null ? { fixedText: shortText(doc.textBetween(link.from, link.to, ' ', ' ')) } : {}) }
+}
+
+/** Add a link to the text in these ranges, or at the caret when they hold no text. */
+export function addLinkTarget(editor: Editor, ranges: LinkRange[]): LinkTarget {
+  const doc = editor.state.doc
+  // In the order of the text (highlighted cells list the cell the highlight ended in first).
+  const withText = ranges.filter((r) => r.from < r.to && hasText(doc, r)).sort((a, b) => a.from - b.from)
+  if (!withText.length) {
+    // Nothing highlighted (or only a picture): the link's text goes in at the caret, or after the picture.
+    const end = ranges.length ? Math.max(...ranges.map((r) => r.to)) : editor.state.selection.to
+    const $end = doc.resolve(Math.min(end, doc.content.size))
+    const at = $end.parent.inlineContent ? $end.pos : Selection.near($end, -1).from
+    return { editor, doc, ranges: [{ from: at, to: at }], text: '' }
+  }
+  const text = withText.length === 1 ? plainText(doc, withText[0]!) : null
+  return { editor, doc, ranges: withText, text, ...(text === null ? { fixedText: shortText(withText.map((r) => doc.textBetween(r.from, r.to, ' ', ' ')).join(' ').trim()) } : {}) }
+}
+
+/**
+ * Insert > Link… or Ctrl+K: edit the link the caret (or the highlight) is inside, as Office does, or
+ * else add one to the highlighted text or at the caret.
+ */
+export function linkTargetFromSelection(editor: Editor): LinkTarget {
+  const ranges = highlightedRanges(editor)
+  const only = ranges.length === 1 ? ranges[0]! : null
+  const link = only && editor.state.selection instanceof TextSelection ? linkAround(editor.state, only.from, only.to) : null
+  return link ? editLinkTarget(editor, link) : addLinkTarget(editor, ranges)
+}
+
+/** Whether the text the dialog acts on is still where it was when the dialog opened. */
+function stillThere(now: PMNode, target: LinkTarget): boolean {
+  const then = target.doc
+  if (now === then || now.eq(then)) return true
+  const same = (pos: number): boolean => {
+    const a = now.resolve(pos)
+    const b = then.resolve(pos)
+    return a.start() === b.start() && a.parent.eq(b.parent)
+  }
+  return target.ranges.every(({ from, to }) => to <= now.content.size && same(from) && same(to) && now.slice(from, to).eq(then.slice(from, to)))
+}
+
+/** Replace a range of text with new text, in the look of its first character, as a link. */
+function replaceWithLink(tr: Transaction, from: number, to: number, words: string, link: Mark): number {
+  const type = link.type
+  const look = (tr.doc.resolve(from).nodeAfter?.marks ?? []).filter((m) => m.type !== type)
+  tr.replaceWith(from, to, tr.doc.type.schema.text(words, link.addToSet(look)))
+  return from + words.length
+}
+
+/**
+ * OK in the link dialog: add the link, or change the one being edited, as one undo step (a single
+ * Ctrl+Z straight after takes it off and brings back any text it replaced). `text` is the Text to
+ * show (null when not offered); left empty, the address as typed is the text. `href` is the address
+ * the link holds (see normaliseAddress). Nothing changes if the text has moved meanwhile. Returns
+ * whether the page changed.
+ */
+export function applyLink(target: LinkTarget, text: string | null, href: string, typed: string): boolean {
+  const { editor } = target
+  if (editor.isDestroyed) return false
+  const { state, view } = editor
+  const type = state.schema.marks['link']
+  if (!type || !stillThere(state.doc, target)) {
+    view.focus()
+    return false
+  }
+  const first = target.ranges[0]!
+  // A new link gets the mark's own defaults with this address: exactly the attributes of a pasted
+  // link or one saved by 1.2.5. An edited link keeps its other attributes and changes its address.
+  const $first = state.doc.resolve(first.from)
+  const old = target.link ? $first.parent.childAfter($first.parentOffset).node?.marks.find((m) => m.type === type) : undefined
+  const link = type.create({ ...(old?.attrs ?? {}), href })
+  const tr = state.tr
+  const words = text || typed
+  const changedText = target.text !== null && text !== null && text !== target.text
+  if (first.from === first.to) {
+    // At the caret: the words go in as a link, in the look of the text there. The link mark does not
+    // reach past its end, so what is typed next is plain text.
+    const look = (state.storedMarks ?? state.doc.resolve(first.from).marks()).filter((m) => m.type !== type)
+    tr.insert(first.from, state.schema.text(words, link.addToSet(look)))
+    tr.setSelection(TextSelection.create(tr.doc, first.from + words.length))
+  } else if (changedText) {
+    const end = replaceWithLink(tr, first.from, first.to, words, link)
+    tr.setSelection(TextSelection.create(tr.doc, end))
+  } else if (target.link) {
+    // The whole link takes the new address, a picture inside it too; the same address changes nothing.
+    if (target.link.href !== href) tr.addMark(first.from, first.to, link)
+  } else {
+    // The same text: only the link is added or changed, and the text keeps all its formatting.
+    const doc = tr.doc
+    for (const { from, to } of target.ranges) {
+      doc.nodesBetween(from, to, (node, pos, parent) => {
+        if (node.isText && parent?.type.allowsMarkType(type)) tr.addMark(Math.max(pos, from), Math.min(pos + node.nodeSize, to), link)
+        return true
+      })
+    }
+  }
+  // Its own undo step even straight after typing, which would otherwise share one with it.
+  if (tr.docChanged) view.dispatch(closeHistory(tr.scrollIntoView()))
+  // Back into the text at once, so typing or Ctrl+Z goes on in this box (see removeLinks).
+  view.focus()
+  return tr.docChanged
 }

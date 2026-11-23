@@ -43,7 +43,7 @@ All of these run inside `app/` (`cd app` first).
 npm ci                 # install (Electron downloads its binary)
 npm run dev            # run the app with hot reload (restart it after config or main-process changes)
 npm run typecheck      # main, preload, and renderer
-npm test               # vitest unit tests (149)
+npm test               # vitest unit tests (160)
 npm run e2e            # build to out-e2e/ and drive the real window through every suite (needs a display; use xvfb-run on Linux)
 npm run dist:mac       # macOS dmg and zip into dist/ (on a Mac); npm run dist:win for the Windows installer (on Windows)
 npx tsx scripts/cross-platform.ts make|check <folder>   # notebook made on one OS must open on the other with no differences
@@ -55,7 +55,7 @@ npx tsx scripts/make-medical.ts "<parent>/Medical Records" 500   # regenerate th
 - Durability first: every write is atomic (tmp, fsync, rename), and page.json is checksummed with history snapshots. Never write notebook files any other way. Use `renameDurable` from `atomic.ts`, never a bare `fs.rename`, because Windows needs the retry. See `src/main/storage/`.
 - Notebook files never contain the program name or the `pagebinder://` scheme. Image URLs are built at run time, so renames stay safe.
 - The renderer must never import `src/shared/render/renderPage.ts`, which is server-only. Shared helpers live in `src/shared/format.ts` and `shapeSvg.ts`.
-- End-to-end tests launch `out-e2e/`, never `out/`, so a running dev watcher cannot overwrite them. Test hooks are the `PAGEBINDER_OPEN`, `PAGEBINDER_TEST_PICK_FILES`, `PAGEBINDER_TEST_SAVE_PATH`, and `PAGEBINDER_TEST_DISPLAY` environment variables.
+- End-to-end tests launch `out-e2e/`, never `out/`, so a running dev watcher cannot overwrite them. Test hooks are the `PAGEBINDER_OPEN`, `PAGEBINDER_TEST_PICK_FILES`, `PAGEBINDER_TEST_SAVE_PATH`, `PAGEBINDER_TEST_DISPLAY`, and `PAGEBINDER_TEST_OPENED_LINKS` environment variables. With `PAGEBINDER_TEST_OPENED_LINKS=<file>`, every address a link would open (Ctrl+click, Open link) is added to that file, one per line, instead of starting a browser or mail program; a test must never open a real one.
 - In Playwright `app.evaluate` callbacks, avoid named inner functions, because tsx injects a `__name` helper that the app cannot see.
 - A key press sent by a test never reaches a menu shortcut (Cmd/Ctrl+S, Cmd/Ctrl+V, and the like). Tests save with `saveViaMenu` from `app/scripts/e2e-save.ts` (call `useApp(app)` after each launch), which sends File > Save's own command and waits until the page is written; pastes are delivered as paste events. Pressing Cmd+S in a test only waited for the 20-second autosave, which made the whole suite about ten times slower (21 minutes instead of about 2).
 - Automated test windows open on a second display when there is one (`PAGEBINDER_TEST_DISPLAY`), so the user's main display stays free.

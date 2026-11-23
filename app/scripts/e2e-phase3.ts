@@ -63,6 +63,36 @@ async function main(): Promise<void> {
       { kind: 'text', id: 'links-a', x: 96, y: 200, width: 560, content: { type: 'doc', content: [para(run('Before '), run('Imported ', [linked(imported)]), run('link', [linked(imported), { type: 'bold' }]), run(' after.')), para(run('Plain words only.')), para(run('Ends with '), run('Last link', [linked('https://example.com/last')]))] } }
     ]
   })
+  // A page for making and opening links (step 9b): text in several looks, a link to edit, two links
+  // side by side, a link PageBinder does not open, and a table.
+  const makerPage = await createPage(root, sec, 'Link maker')
+  const cellOf = (text: string): object => ({ type: 'tableCell', content: [para(run(text))] })
+  await savePage(root, makerPage.relPath, {
+    ...makerPage.doc,
+    objects: [
+      {
+        kind: 'text',
+        id: 'make-a',
+        x: 96,
+        y: 120,
+        width: 560,
+        content: {
+          type: 'doc',
+          content: [
+            para(run('Make '), run('bold words', [{ type: 'bold' }]), run(' here.')),
+            para(run('Second line.')),
+            para(run('Caret goes here:')),
+            para(run('Edit '), run('Old site', [linked('https://example.com/old')]), run(' end.')),
+            para(run('Pair '), run('Alpha', [linked('https://example.com/alpha')]), run(' with '), run('Beta', [linked('https://example.com/beta')]), run(' done.')),
+            para(run('Fetch '), run('FTP copy', [linked('ftp://example.com/file.txt')]), run(' there.'))
+          ]
+        }
+      },
+      { kind: 'text', id: 'make-t', x: 96, y: 400, width: 480, content: { type: 'doc', content: [{ type: 'table', content: [{ type: 'tableRow', content: [cellOf('Cell text'), cellOf('Other cell')] }] }, { type: 'paragraph' }] } }
+    ]
+  })
+  // Test seam: the addresses PageBinder would open in the browser or mail program, one per line.
+  const openedFile = join(base, 'opened-links.txt')
   const shots = process.env['E2E_SHOTS'] ?? base
   await fs.mkdir(shots, { recursive: true })
   const step = (s: string): void => {
@@ -83,7 +113,7 @@ async function main(): Promise<void> {
   const app = await electron.launch({
     args: [resolve(process.env['E2E_OUT'] ?? 'out-e2e', 'main/index.js'), `--user-data-dir=${join(tmpdir(), 'pagebinder-e2e-userdata')}`],
     cwd: resolve('.'),
-    env: { ...process.env, PAGEBINDER_OPEN: root, PAGEBINDER_TEST_PICK_FILES: `${eml}\n${txt}` }
+    env: { ...process.env, PAGEBINDER_OPEN: root, PAGEBINDER_TEST_PICK_FILES: `${eml}\n${txt}`, PAGEBINDER_TEST_OPENED_LINKS: openedFile }
   })
   const page = await app.firstWindow()
   useApp(app)
@@ -594,12 +624,15 @@ async function main(): Promise<void> {
   }
   const firstLine = page.locator('.text-container[data-object-id="links-a"] .tiptap p').first()
   const firstLineHtml = 'Before Imported <strong>link</strong> after.'
+  // A menu about one link starts as Office's does: Open, Edit, Copy, Remove.
+  const LINK_ITEMS = 'Open link|Edit link…|Copy link|Remove link'
+  const startsWithLinkItems = (items: string[]): boolean => items.slice(0, 4).join('|') === LINK_ITEMS
   await clickWord('Plain')
   let items = await menuAt('Plain')
-  assert(!items.includes('Remove link'), `a plain word's menu has no Remove link (${items.join(' | ')})`)
+  assert(!items.includes('Remove link') && !items.includes('Open link') && items.includes('Add link…'), `a plain word's menu has Add link… and no link items (${items.join(' | ')})`)
   await closeMenu()
   items = await menuAt('Imported')
-  assert(items[0] === 'Remove link', `a link's menu starts with Remove link (${items.join(' | ')})`)
+  assert(startsWithLinkItems(items) && !items.includes('Add link…'), `a link's menu starts with Open link, Edit link…, Copy link, Remove link (${items.join(' | ')})`)
   await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent?.includes('Imported')))
   assert((await firstLine.innerHTML()) === firstLineHtml, `Remove link keeps the text and its bold (${await firstLine.innerHTML()})`)
@@ -634,7 +667,7 @@ async function main(): Promise<void> {
   }
   await highlight('Before', 'Before Imp')
   items = await menuAt('Before')
-  assert(items[0] === 'Remove link', `highlighted text touching a link offers Remove link (${items.join(' | ')})`)
+  assert(startsWithLinkItems(items), `highlighted text touching a link offers that link's items, Remove link among them (${items.join(' | ')})`)
   await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent?.includes('Imported')))
   assert((await firstLine.innerHTML()) === firstLineHtml, `the whole link was removed, keeping its text (${await firstLine.innerHTML()})`)
@@ -649,7 +682,7 @@ async function main(): Promise<void> {
   // the link right-clicked is the one removed, and a plain word offers no Remove link.
   await highlight('Before', 'Before Imp')
   items = await menuAt('Last')
-  assert(items[0] === 'Remove link', `a link right-clicked outside the highlight offers Remove link (${items.join(' | ')})`)
+  assert(startsWithLinkItems(items), `a link right-clicked outside the highlight offers its link items (${items.join(' | ')})`)
   await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
   await page.waitForFunction(() => !Array.from(document.querySelectorAll('.canvas .tiptap a')).some((a) => a.textContent === 'Last link'))
   assert((await shownLinks()).join('|') === 'Imported link|Real link', `the link right-clicked is removed, not the highlighted one (${(await shownLinks()).join('|')})`)
@@ -664,7 +697,7 @@ async function main(): Promise<void> {
   type Commands = { commands: { insertContentAt: (at: number, text: string) => boolean; deleteRange: (range: { from: number; to: number }) => boolean } }
   const linksEditor = '.text-container[data-object-id="links-a"] .tiptap'
   items = await menuAt('Imported')
-  assert(items[0] === 'Remove link', `a link's menu starts with Remove link (${items.join(' | ')})`)
+  assert(startsWithLinkItems(items), `a link's menu starts with its link items (${items.join(' | ')})`)
   await page.evaluate((sel) => (document.querySelector(sel) as HTMLElement & { editor: Commands }).editor.commands.insertContentAt(1, 'abc'), linksEditor)
   await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
   await page.waitForTimeout(150)
@@ -683,7 +716,7 @@ async function main(): Promise<void> {
   await page.waitForFunction(() => document.querySelector('.canvas .tiptap table td a')?.textContent === 'Cell link')
   await highlight('Tabled', 'Tabled entry Ce')
   items = await menuAt('entry')
-  assert(items[0] === 'Remove link', `highlighted text in a table cell that touches a link offers Remove link (${items.join(' | ')})`)
+  assert(startsWithLinkItems(items), `highlighted text in a table cell that touches a link offers its link items (${items.join(' | ')})`)
   await page.locator('.context-menu .context-item', { hasText: /^Remove link$/ }).click()
   await page.waitForFunction(() => !document.querySelector('.canvas .tiptap table a'))
   assert((await cell.textContent()) === 'Tabled entry Cell link', `the cell keeps its text (${await cell.textContent()})`)
@@ -693,6 +726,359 @@ async function main(): Promise<void> {
   await save(page)
   assert((await savedLinks()).join('|') === [...expectedLinks, '[Cell link](https://example.com/cell)'].join('|'), `Ctrl+Z puts the cell's link back (${(await savedLinks()).join('|')})`)
   step('Remove link follows the highlight only when the right-click lands in it, in a table cell too')
+
+  // 9b. Links as in Office: Insert > Link… (Ctrl+K) and Add link… make one, on highlighted text or at
+  // the caret; Edit link… and Ctrl+K inside a link change one; Ctrl+click (Cmd+click on macOS) opens
+  // one, exactly once, without moving the caret; Open link and Copy link are on the right-click menu;
+  // a tip shows the address. Nothing opens for real: the test seam records the addresses instead. In
+  // GitHub's smaller macOS window, as there.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())!.setSize(1024, 642))
+  await page.locator('.page-row', { hasText: 'Link maker' }).click()
+  await page.waitForSelector('.text-container[data-object-id="make-a"] .tiptap a')
+  const maker = '.text-container[data-object-id="make-a"] .tiptap'
+  const table = '.text-container[data-object-id="make-t"] .tiptap'
+  type LinkEditor = {
+    state: { doc: { descendants: (f: (n: { isTextblock: boolean; type: { name: string }; textContent: string }, pos: number) => boolean | void) => void }; selection: { from: number; to: number } }
+    chain: () => { focus: () => { setTextSelection: (r: { from: number; to: number }) => { run: () => boolean }; setCellSelection: (r: { anchorCell: number; headCell: number }) => { run: () => boolean } } }
+    getJSON: () => unknown
+  }
+  // Highlight text in a text box the way the editor holds it (a person drags or uses Shift+Arrow).
+  const selectText = async (box: string, text: string): Promise<void> => {
+    await page.evaluate(
+      (d) => {
+        const ed = (document.querySelector(d.box) as HTMLElement & { editor: LinkEditor }).editor
+        let at = -1
+        ed.state.doc.descendants((n, pos) => {
+          if (at >= 0) return false
+          if (!n.isTextblock) return true
+          const i = n.textContent.indexOf(d.text)
+          if (i >= 0) at = pos + 1 + i
+          return false
+        })
+        if (at < 0) throw new Error(`"${d.text}" is not in ${d.box}`)
+        ed.chain().focus().setTextSelection({ from: at, to: at + d.text.length }).run()
+      },
+      { box, text }
+    )
+    await page.waitForFunction((d) => window.getSelection()?.toString() === d.text && document.activeElement === document.querySelector(d.box), { box, text })
+  }
+  // Every linked piece of text in a box, with its address, in order.
+  const boxLinks = (box: string): Promise<string[]> =>
+    page.evaluate((sel) => {
+      // No named functions in here (tsx would wrap them in a helper the page lacks).
+      type N = { text?: string; marks?: { type: string; attrs?: { href?: string } }[]; content?: N[] }
+      const out: string[] = []
+      const stack: N[] = [(document.querySelector(sel) as HTMLElement & { editor: LinkEditor }).editor.getJSON() as N]
+      while (stack.length) {
+        const n = stack.shift()!
+        const l = n.marks?.find((m) => m.type === 'link')
+        if (n.text !== undefined && l) out.push(`[${n.text}](${l.attrs?.href})`)
+        stack.unshift(...(n.content ?? []))
+      }
+      return out
+    }, box)
+  const paraText = (i: number): Promise<string | null> => page.locator(`${maker} p`).nth(i).textContent()
+  const selection = (box: string): Promise<string> => page.evaluate((sel) => JSON.stringify((document.querySelector(sel) as HTMLElement & { editor: LinkEditor }).editor.state.selection), box)
+  const focusedBox = (): Promise<string | null> => page.evaluate(() => document.activeElement?.closest('.text-container')?.getAttribute('data-object-id') ?? null)
+  const insertLink = (): Promise<void> => app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('insertLink')!.click())
+  const linkDialog = page.locator('.dialog.link-dialog')
+  const textField = linkDialog.locator('input[name="text"]')
+  const addressField = linkDialog.locator('input[name="address"]')
+  const focusedField = (): Promise<string | null> => page.evaluate(() => document.activeElement?.getAttribute('name') ?? null)
+  const opened = async (): Promise<string[]> => (await fs.readFile(openedFile, 'utf8').catch(() => '')).split('\n').filter(Boolean)
+  // Ctrl+click opens through the main process a moment later: wait for it, then make sure no second open follows.
+  const expectOpened = async (before: number, href: string, what: string): Promise<void> => {
+    const deadline = Date.now() + 4000
+    while ((await opened()).length === before && Date.now() < deadline) await page.waitForTimeout(50)
+    await page.waitForTimeout(400)
+    const now = await opened()
+    assert(now.length === before + 1 && now[before] === href, `${what} opens ${href} exactly once (${JSON.stringify(now.slice(before))})`)
+  }
+  const expectNothingOpened = async (before: number, what: string): Promise<void> => {
+    await page.waitForTimeout(500)
+    const now = await opened()
+    assert(now.length === before, `${what} opens nothing (${JSON.stringify(now.slice(before))})`)
+  }
+  const linkCentre = async (text: string): Promise<{ x: number; y: number }> => {
+    const a = page.locator('.canvas .tiptap a', { hasText: text })
+    await a.scrollIntoViewIfNeeded()
+    const box = (await a.boundingBox())!
+    return { x: box.x + box.width / 2, y: box.y + box.height / 2 }
+  }
+  const ctrlClick = async (text: string): Promise<void> => {
+    const at = await linkCentre(text)
+    await page.mouse.move(at.x, at.y)
+    await page.keyboard.down('ControlOrMeta')
+    await page.mouse.click(at.x, at.y)
+    await page.keyboard.up('ControlOrMeta')
+  }
+  assert((await opened()).length === 0, 'nothing was opened before the link steps')
+
+  // The menu item and its shortcut.
+  const menuItem = await app.evaluate(({ Menu }) => {
+    const insert = Menu.getApplicationMenu()!.items.find((i) => i.label === 'Insert')
+    const item = insert?.submenu?.items.find((i) => i.id === 'insertLink')
+    return item ? { label: item.label, accelerator: item.accelerator ?? '' } : null
+  })
+  assert(menuItem?.label === 'Link…' && menuItem.accelerator === 'CmdOrCtrl+K', `Insert > Link… with Ctrl+K (Cmd+K on macOS) (${JSON.stringify(menuItem)})`)
+  // With no text box being typed in, it says what to do and opens nothing.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await insertLink()
+  await page.waitForSelector('.error-bar')
+  assert(((await page.locator('.error-bar').textContent()) ?? '').includes('To add a link, click in a text box') && (await linkDialog.count()) === 0, 'Insert > Link outside a text box explains itself')
+  await page.locator('.error-bar button', { hasText: 'Dismiss' }).click()
+
+  // Highlighted text: Text to show holds it and the keyboard starts in Address. Left as it is, only
+  // the link is added and the text keeps its bold; one Ctrl+Z takes the link off again.
+  await selectText(maker, 'bold words')
+  await insertLink()
+  await linkDialog.waitFor()
+  assert((await linkDialog.locator('h2').textContent()) === 'Add link' && (await textField.inputValue()) === 'bold words' && (await focusedField()) === 'address', `the dialog offers the highlighted text, with the keyboard in Address (${await textField.inputValue()}, ${await focusedField()})`)
+  await addressField.fill('example.com/bold')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached' })
+  const boldHtml = 'Make <a target="_blank" rel="noopener noreferrer nofollow" href="https://example.com/bold"><strong>bold words</strong></a> here.'
+  assert((await page.locator(`${maker} p`).first().innerHTML()) === boldHtml, `only the link was added and the bold stays (${await page.locator(`${maker} p`).first().innerHTML()})`)
+  assert((await focusedBox()) === 'make-a', 'the keyboard is back in the text box')
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction((sel) => !document.querySelector(`${sel} a[href="https://example.com/bold"]`), maker)
+  assert((await page.locator(`${maker} p`).first().innerHTML()) === 'Make <strong>bold words</strong> here.', `one Ctrl+Z takes the new link off and keeps the bold (${await page.locator(`${maker} p`).first().innerHTML()})`)
+  await page.keyboard.press(`${mod}+Shift+z`)
+  await page.waitForFunction((sel) => !!document.querySelector(`${sel} a[href="https://example.com/bold"]`), maker)
+  // Text to show changed: the highlighted words are replaced by the new ones, linked; Ctrl+Z brings them back.
+  await selectText(maker, 'Second line')
+  await insertLink()
+  await linkDialog.waitFor()
+  await textField.fill('Row two')
+  await addressField.fill('https://example.com/second')
+  await linkDialog.locator('button[type="submit"]', { hasText: 'Add' }).click()
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await paraText(1)) === 'Row two.' && (await boxLinks(maker)).includes('[Row two](https://example.com/second)'), `the new Text to show replaces the highlighted text as a link (${await paraText(1)})`)
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} p`)[1]?.textContent === 'Second line.', maker)
+  assert(!(await boxLinks(maker)).some((l) => l.includes('/second')), 'one Ctrl+Z brings back the replaced text, unlinked')
+  step('Insert > Link on highlighted text adds only the link, keeping its formatting, or replaces it with the Text to show; one Ctrl+Z undoes it')
+
+  // At the caret, Text to show left empty: the address is the text, and what is typed next is not linked.
+  await clickWord('Caret')
+  await page.keyboard.press(lineEnd)
+  await page.keyboard.type(' ')
+  await insertLink()
+  await linkDialog.waitFor()
+  assert((await textField.inputValue()) === '' && (await focusedField()) === 'text', `at the caret the keyboard starts in an empty Text to show (${await focusedField()})`)
+  await addressField.fill('www.example.org')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached' })
+  await page.keyboard.type('!')
+  await page.waitForTimeout(100)
+  assert((await paraText(2)) === 'Caret goes here: www.example.org!' && (await boxLinks(maker)).includes('[www.example.org](https://www.example.org)'), `the address goes in as the link's text, and typing after it is plain (${await paraText(2)}; ${(await boxLinks(maker)).join(' ')})`)
+  // With Text to show, and a plain email address: the words go in as a link to mailto:. One Ctrl+Z takes them out.
+  await page.keyboard.type(' and ')
+  await page.waitForTimeout(100)
+  await insertLink()
+  await linkDialog.waitFor()
+  await textField.fill('the guide')
+  await addressField.fill('help@example.com')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await paraText(2)) === 'Caret goes here: www.example.org! and the guide' && (await boxLinks(maker)).includes('[the guide](mailto:help@example.com)'), `Text to show goes in at the caret as a link (${await paraText(2)})`)
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} p`)[2]?.textContent === 'Caret goes here: www.example.org! and ', maker)
+  await page.keyboard.press(`${mod}+Shift+z`)
+  await page.waitForFunction((sel) => !!document.querySelector(`${sel} a[href="mailto:help@example.com"]`), maker)
+  // A refused address keeps the dialog open with the reason; Escape leaves everything as it was.
+  await clickWord('Caret')
+  const linksBefore = await boxLinks(maker)
+  await insertLink()
+  await linkDialog.waitFor()
+  await addressField.fill('javascript:alert(1)')
+  await addressField.press('Enter')
+  await linkDialog.locator('.dialog-message').waitFor()
+  assert(((await linkDialog.locator('.dialog-message').textContent()) ?? '').includes('web page (http, https) or an email address (mailto) only') && (await focusedField()) === 'address', 'a script address is refused, and the dialog stays open')
+  await addressField.fill('two words.com')
+  await addressField.press('Enter')
+  await linkDialog.locator('.dialog-message', { hasText: 'cannot contain spaces' }).waitFor()
+  await page.keyboard.press('Escape')
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await boxLinks(maker)).join(' ') === linksBefore.join(' ') && (await focusedBox()) === 'make-a', 'Escape changes nothing and returns to the text box')
+  step('Add link at the caret, with and without Text to show; a refused address keeps the dialog open with the reason')
+
+  // Ctrl+K (Insert > Link…) with the caret inside a link edits that link.
+  await clickWord('Old')
+  await insertLink()
+  await linkDialog.waitFor()
+  assert((await linkDialog.locator('h2').textContent()) === 'Edit link' && (await textField.inputValue()) === 'Old site' && (await addressField.inputValue()) === 'https://example.com/old', `Ctrl+K inside a link edits it (${await textField.inputValue()} ${await addressField.inputValue()})`)
+  await addressField.fill('https://example.com/new')
+  await linkDialog.locator('button[type="submit"]', { hasText: 'Save' }).click()
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await boxLinks(maker)).includes('[Old site](https://example.com/new)'), `the whole link takes the new address (${(await boxLinks(maker)).join(' ')})`)
+  // Right-click > Edit link… changes its text and address together, as one undo step.
+  items = await menuAt('site')
+  assert(startsWithLinkItems(items), `the link's menu (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Edit link…$/ }).click()
+  await linkDialog.waitFor()
+  await textField.fill('New site')
+  await addressField.fill('www.example.net')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await paraText(3)) === 'Edit New site end.' && (await boxLinks(maker)).includes('[New site](https://www.example.net)'), `Edit link… changes the text and the address (${await paraText(3)})`)
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} p`)[3]?.textContent === 'Edit Old site end.', maker)
+  assert((await boxLinks(maker)).includes('[Old site](https://example.com/new)'), 'one Ctrl+Z puts the link back as it was')
+  await page.keyboard.press(`${mod}+Shift+z`)
+  await page.waitForFunction((sel) => !!document.querySelector(`${sel} a[href="https://www.example.net"]`), maker)
+  step('Ctrl+K inside a link and right-click > Edit link… change its address and text, as one undo step')
+
+  // Right-click > Open link and Copy link. A link PageBinder does not open (another scheme) cannot be opened from the menu.
+  let count = (await opened()).length
+  items = await menuAt('site')
+  await page.locator('.context-menu .context-item', { hasText: /^Open link$/ }).click()
+  await expectOpened(count, 'https://www.example.net', 'right-click > Open link')
+  items = await menuAt('site')
+  await page.locator('.context-menu .context-item', { hasText: /^Copy link$/ }).click()
+  await page.waitForTimeout(200)
+  assert((await app.evaluate(({ clipboard }) => clipboard.readText())) === 'https://www.example.net', 'Copy link puts the address on the clipboard')
+  items = await menuAt('FTP')
+  const ftpOpen = page.locator('.context-menu .context-item', { hasText: /^Open link$/ })
+  assert(items.includes('Open link') && (await ftpOpen.isDisabled()), `Open link is not offered for a link to another kind of address (${items.join(' | ')})`)
+  await closeMenu()
+  // Highlighted text touching two links: Remove link only, for both.
+  await selectText(maker, 'Alpha with Beta')
+  items = await menuAt('Beta')
+  assert(items[0] === 'Remove link' && !items.includes('Open link') && !items.includes('Add link…'), `highlighted text touching two links offers Remove link only (${items.join(' | ')})`)
+  await closeMenu()
+  step('right-click > Open link and Copy link work on a link; several links offer Remove link only')
+
+  // Ctrl+click opens the link once and leaves the caret, the keyboard, and the box as they were; the
+  // pointer is a hand while the key is held. A plain click only places the caret.
+  await clickWord('Make')
+  await caretSettled()
+  const caret = await selection(maker)
+  const site = page.locator(`${maker} a`, { hasText: 'New site' })
+  const cursor = (): Promise<string> => site.evaluate((a) => getComputedStyle(a).cursor)
+  const cursorBefore = await cursor()
+  count = (await opened()).length
+  const at = await linkCentre('New site')
+  await page.mouse.move(at.x, at.y)
+  await page.keyboard.down('ControlOrMeta')
+  await page.mouse.move(at.x + 1, at.y)
+  assert((await cursor()) === 'pointer', `the pointer is a hand over a link while Ctrl is held (${await cursor()})`)
+  await page.mouse.click(at.x + 1, at.y)
+  await page.keyboard.up('ControlOrMeta')
+  await expectOpened(count, 'https://www.example.net', 'Ctrl+click')
+  assert((await cursor()) === cursorBefore, `the pointer is as before once Ctrl is let go (${await cursor()})`)
+  assert((await selection(maker)) === caret && (await focusedBox()) === 'make-a', `Ctrl+click leaves the caret where it was (${await selection(maker)}, not ${caret})`)
+  assert((await page.locator('.text-container.selected').count()) === 0, 'Ctrl+click selects no box')
+  count = (await opened()).length
+  await ctrlClick('FTP copy')
+  await expectNothingOpened(count, 'Ctrl+click on a link to another kind of address')
+  assert((await selection(maker)) === caret, 'and leaves the caret where it was')
+  // Not being typed in, the box stays that way.
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await ctrlClick('New site')
+  await expectOpened(count, 'https://www.example.net', 'Ctrl+click in a box not being typed in')
+  assert((await focusedBox()) === null, 'Ctrl+click does not start typing in the box')
+  count = (await opened()).length
+  const plain = await linkCentre('New site')
+  await page.mouse.click(plain.x, plain.y)
+  await expectNothingOpened(count, 'a plain click on a link')
+  await caretSettled()
+  const placed = JSON.parse(await selection(maker)) as { anchor: number; head: number }
+  assert((await focusedBox()) === 'make-a' && placed.anchor === placed.head && (await paraText(3)) === 'Edit New site end.', `a plain click places the caret in the link (${JSON.stringify(placed)})`)
+  step('Ctrl+click opens a link exactly once without moving the caret, with a hand pointer; a plain click opens nothing')
+
+  // The tip: after resting on a link, its address and how to open it, outside the text; gone when the pointer leaves or a key is pressed.
+  const tip = page.locator('.link-tip')
+  const off = await wordCentre('Pair')
+  await page.mouse.move(off.x, off.y)
+  const over = await linkCentre('New site')
+  await page.mouse.move(over.x, over.y)
+  await tip.waitFor({ timeout: 3000 })
+  const hint = process.platform === 'darwin' ? 'Cmd+click to open' : 'Ctrl+click to open'
+  assert((await tip.textContent()) === `https://www.example.net${hint}`, `the tip shows the address and ${hint} (${await tip.textContent()})`)
+  assert(await tip.evaluate((t) => !t.closest('.tiptap') && !t.closest('.text-container')), 'the tip is drawn outside the text')
+  assert((await site.evaluate((a) => a.getAttributeNames().sort().join(' '))) === 'href rel target', `the link's own element is untouched (${await site.evaluate((a) => a.getAttributeNames().join(' '))})`)
+  await page.mouse.move(off.x, off.y)
+  await tip.waitFor({ state: 'detached' })
+  const ftp = await linkCentre('FTP copy')
+  await page.mouse.move(ftp.x, ftp.y)
+  await tip.waitFor({ timeout: 3000 })
+  assert((await tip.textContent()) === 'ftp://example.com/file.txtThis link cannot be opened from PageBinder.', `the tip says a link to another kind of address does not open (${await tip.textContent()})`)
+  await page.keyboard.press('ArrowRight')
+  await tip.waitFor({ state: 'detached' })
+  await page.mouse.move(off.x, off.y)
+  step('resting on a link shows its address and how to open it, outside the text')
+
+  // A table cell: Add link… on the highlighted text in a cell, then Ctrl+click opens it. Highlighted
+  // cells take the address on all their text, with no Text to show.
+  await selectText(table, 'Cell text')
+  items = await menuAt('Cell')
+  assert(items.includes('Add link…') && !items.includes('Remove link'), `a cell's highlighted text offers Add link… (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Add link…$/ }).click()
+  await linkDialog.waitFor()
+  assert((await textField.inputValue()) === 'Cell text', 'the cell text is offered as Text to show')
+  await addressField.fill('example.com/cell')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await page.locator(`${table} td`).first().innerHTML()) === '<p><a target="_blank" rel="noopener noreferrer nofollow" href="https://example.com/cell">Cell text</a></p>', `the cell's text is linked (${await page.locator(`${table} td`).first().innerHTML()})`)
+  count = (await opened()).length
+  await ctrlClick('Cell text')
+  await expectOpened(count, 'https://example.com/cell', 'Ctrl+click in a table cell')
+  await page.evaluate((sel) => {
+    const ed = (document.querySelector(sel) as HTMLElement & { editor: LinkEditor }).editor
+    const cells: number[] = []
+    ed.state.doc.descendants((n, pos) => {
+      if (n.type.name === 'tableCell') cells.push(pos)
+      return n.type.name !== 'tableCell'
+    })
+    ed.chain().focus().setCellSelection({ anchorCell: cells[0]!, headCell: cells[1]! }).run()
+  }, table)
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} .selectedCell`).length === 2 && document.activeElement === document.querySelector(sel), table)
+  await insertLink()
+  await linkDialog.waitFor()
+  assert((await textField.isDisabled()) && (await textField.inputValue()) === 'Cell text Other cell' && (await focusedField()) === 'address', `highlighted cells offer no Text to show (${await textField.inputValue()})`)
+  await addressField.fill('https://example.com/both')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached' })
+  assert((await boxLinks(table)).join(' ') === '[Cell text](https://example.com/both) [Other cell](https://example.com/both)', `the address goes on the text of every highlighted cell (${(await boxLinks(table)).join(' ')})`)
+  step('Add link… and Ctrl+click work in table cells; highlighted cells all take the address')
+
+  // Saved, the new links are the same link as 1.2.5 saved and pasted HTML makes: same attributes in
+  // page.json, same <a> in page.html.
+  await save(page)
+  type SavedNode = { text?: string; marks?: { type: string; attrs?: Record<string, unknown> }[]; content?: SavedNode[] }
+  const savedMarks = async (relPath: string): Promise<{ text: string; attrs: Record<string, unknown> }[]> => {
+    const d = JSON.parse(await fs.readFile(join(root, relPath, 'page.json'), 'utf8')) as PageDoc
+    const out: { text: string; attrs: Record<string, unknown> }[] = []
+    const walk = (n: SavedNode): void => {
+      const l = n.marks?.find((m) => m.type === 'link')
+      if (n.text !== undefined && l) out.push({ text: n.text, attrs: l.attrs ?? {} })
+      for (const c of n.content ?? []) walk(c)
+    }
+    for (const o of d.objects) if (o.kind === 'text') walk(o.content as SavedNode)
+    return out
+  }
+  const made = await savedMarks(makerPage.relPath)
+  assert(
+    made.map((m) => `[${m.text}](${String(m.attrs['href'])})`).join(' ') ===
+      '[bold words](https://example.com/bold) [www.example.org](https://www.example.org) [the guide](mailto:help@example.com) [New site](https://www.example.net) [Alpha](https://example.com/alpha) [Beta](https://example.com/beta) [FTP copy](ftp://example.com/file.txt) [Cell text](https://example.com/both) [Other cell](https://example.com/both)',
+    `the saved links (${made.map((m) => `[${m.text}](${String(m.attrs['href'])})`).join(' ')})`
+  )
+  const shape = (attrs: Record<string, unknown>): string => JSON.stringify({ ...attrs, href: '' })
+  const seeded = made.find((m) => m.text === 'Alpha')!
+  const pasted = (await savedMarks(linksPage.relPath)).find((m) => m.text === 'Real link')
+  assert(pasted && shape(pasted.attrs) === shape(seeded.attrs) && shape(seeded.attrs) === JSON.stringify({ href: '', target: '_blank', rel: 'noopener noreferrer nofollow', class: null, title: null }), `a 1.2.5 link and a pasted one have the same attributes (${shape(seeded.attrs)}, ${pasted && shape(pasted.attrs)})`)
+  for (const m of made) assert(shape(m.attrs) === shape(seeded.attrs), `the link on "${m.text}" has the attributes 1.2.5 saves (${JSON.stringify(m.attrs)})`)
+  const makerHtml = await fs.readFile(join(root, makerPage.relPath, 'page.html'), 'utf8')
+  for (const a of [
+    '<a target="_blank" rel="noopener noreferrer nofollow" href="https://example.com/bold"><strong>bold words</strong></a>',
+    '<a target="_blank" rel="noopener noreferrer nofollow" href="https://www.example.org">www.example.org</a>!',
+    '<a target="_blank" rel="noopener noreferrer nofollow" href="mailto:help@example.com">the guide</a>',
+    '<a target="_blank" rel="noopener noreferrer nofollow" href="https://www.example.net">New site</a>',
+    '<a target="_blank" rel="noopener noreferrer nofollow" href="https://example.com/both">Cell text</a>'
+  ])
+    assert(makerHtml.includes(a), `page.html holds ${a}`)
+  step('the new links save to page.json and page.html exactly as 1.2.5 and pasted links do')
 
   await app.close()
   process.stdout.write(`\nPASS. Notebook kept at ${root}\n`)

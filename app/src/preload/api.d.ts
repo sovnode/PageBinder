@@ -194,6 +194,12 @@ export interface PageBinderApi {
     reveal(rel: string): Promise<void>
     pathFor(file: File): string
   }
+  /** A link's address in the default browser or mail program; web and email addresses only (false when not opened). */
+  link: {
+    open(href: string): Promise<boolean>
+    /** Copy link: the address onto the clipboard as text. */
+    copy(href: string): Promise<void>
+  }
   fileUrl(rel: string): string
   section: {
     create(containerRel: string, name: string, color?: string): Promise<{ rel: string; tree: NotebookTree }>

@@ -124,6 +124,10 @@ const api = {
       }
     }
   },
+  link: {
+    open: (href: string) => invoke('link:open', href),
+    copy: (href: string) => invoke('link:copy', href)
+  },
   fileUrl: (rel: string) => `pagebinder://notebook/${rel.split('/').map(encodeURIComponent).join('/')}`,
   section: {
     create: (containerRel: string, name: string, color?: string) =>

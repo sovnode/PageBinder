@@ -11,7 +11,8 @@ import { AnchoredPictures, drawAnchoredPictures, type Corner } from '../anchored
 import { MIN_PICTURE_SIZE, textAreaWidth } from '@shared/render/anchoredPictures'
 import type { AnchoredPicture } from '@shared/types'
 import { misspellingAt, spellingFromRightClick, selectWordForReport, type Misspelling } from '../spelling'
-import { linkAt, linksInSelection, pressInHighlight, type LinkRange } from '../links'
+import { addLinkTarget, editLinkTarget, highlightedRanges, IS_MAC, linkAt, linkHref, linksInSelection, linkUnder, pressInHighlight, type LinkInfo, type LinkRange, type LinkTarget } from '../links'
+import { canOpenAddress, isOpenClick } from '@shared/linkAddress'
 
 const MIN_WIDTH = 160
 
@@ -25,6 +26,10 @@ export interface TextMenuExtra {
   spelling?: Misspelling
   /** The links Remove link takes off. */
   links?: LinkRange[]
+  /** The one link the menu is about, for Open link, Edit link…, and Copy link. */
+  link?: LinkInfo
+  /** What Edit link… changes, or what Add link… links (the highlight, or the place pressed), taken at the press. */
+  linkTarget?: LinkTarget
 }
 
 export function TextContainer({
@@ -96,6 +101,25 @@ export function TextContainer({
           return true
         }
         return false
+      },
+      handleDOMEvents: {
+        // Ctrl+click (Cmd+click on macOS) on a link opens it, as in Office, and leaves the caret, the
+        // highlight, and the box as they were: ProseMirror would select the paragraph, and the browser
+        // would move the caret. Chromium itself opens no link in the text, so this is the only open. A
+        // second press of a double-click opens nothing more.
+        mousedown: (view, event) => {
+          if (!isOpenClick(event, IS_MAC) || !(event.target instanceof Element)) return false
+          const link = linkUnder(view, event.target)
+          if (!link) return false
+          event.preventDefault()
+          if (event.detail <= 1 && canOpenAddress(link.href)) void window.pagebinder.link.open(link.href)
+          return true
+        },
+        click: (view, event) => {
+          if (!isOpenClick(event, IS_MAC) || !(event.target instanceof Element) || !linkUnder(view, event.target)) return false
+          event.preventDefault()
+          return true
+        }
       }
     }
   })
@@ -323,7 +347,25 @@ export function TextContainer({
     // no longer counts.
     const selected = editor && inHighlight ? linksInSelection(editor) : []
     const links = selected.length ? selected : pointed ? [pointed] : []
-    onContextMenu(obj.id, x, y, inTable && editor ? editor : null, editor ?? null, { at, ...(spelling ? { spelling } : {}), ...(links.length ? { links } : {}) })
+    // One link: the menu is about it (Open, Edit, Copy, Remove). No link: Add link… links the
+    // highlighted text when the press is inside it, or else puts a link where the box was pressed, as
+    // a word processor moves the caret there. Both are taken now, before the menu takes the keyboard.
+    let link: LinkInfo | undefined
+    let linkTarget: LinkTarget | undefined
+    if (editor && links.length === 1) {
+      link = { ...links[0]!, href: linkHref(editor, links[0]!) }
+      linkTarget = editLinkTarget(editor, link)
+    } else if (editor && !links.length) {
+      const pos = inHighlight ? null : editor.view.posAtCoords({ left: x, top: y })
+      linkTarget = addLinkTarget(editor, pos ? [{ from: pos.pos, to: pos.pos }] : highlightedRanges(editor))
+    }
+    onContextMenu(obj.id, x, y, inTable && editor ? editor : null, editor ?? null, {
+      at,
+      ...(spelling ? { spelling } : {}),
+      ...(links.length ? { links } : {}),
+      ...(link ? { link } : {}),
+      ...(linkTarget ? { linkTarget } : {})
+    })
   }
 
   const focused = !!editor && active === editor && editor.isFocused

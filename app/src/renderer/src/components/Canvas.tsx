@@ -20,7 +20,9 @@ import { TEXT_IMAGE_WIDTHS } from '@shared/render/textImage'
 import { NodeSelection } from '@tiptap/pm/state'
 import type { AnchoredPicture } from '@shared/types'
 import { replaceMisspelling, addToDictionary, misspellingFromReport } from '../spelling'
-import { removeLinks } from '../links'
+import { IS_MAC, linkUnder, removeLinks, type LinkTarget } from '../links'
+import { editorAt } from '../formatPainter'
+import { canOpenAddress, isOpenClick, linkTipHint, openKeyHeld } from '@shared/linkAddress'
 
 function newId(): string {
   const bytes = new Uint8Array(12)
@@ -85,6 +87,7 @@ export function Canvas({
   onSignature,
   onPrintout,
   onInsertTextPicture,
+  onLinkDialog,
   onChange,
   onAddImages,
   onAnchorPictures,
@@ -127,6 +130,8 @@ export function Canvas({
   onPrintout: (obj: CanvasObject) => void
   /** Insert a picture into a text box, at its cursor. */
   onInsertTextPicture: (objectId: string, at: { x: number; y: number }) => void
+  /** Show the link dialog for Add link… or Edit link… (the app owns the dialogs). */
+  onLinkDialog: (target: LinkTarget) => void
   onChange: (next: PageDoc, opts?: ChangeOpts) => void
   /** In-memory image files (paste, or drops without a path). */
   onAddImages: (files: File[]) => Promise<FileEntry[]>
@@ -534,6 +539,92 @@ export function Canvas({
     return () => el.removeEventListener('wheel', onWheel)
   }, [onZoom])
 
+  // Links, as in Office: while Ctrl (Cmd on macOS) is held the pointer is a hand over a link that
+  // opens (styles.css), since Ctrl+click opens it (TextContainer). The key is followed on the page's
+  // root element, never on the editor's own elements.
+  useEffect(() => {
+    const root = document.documentElement
+    const set = (on: boolean): void => {
+      root.classList.toggle('link-open-key', on)
+    }
+    const onKey = (e: KeyboardEvent): void => set(openKeyHeld(e, IS_MAC))
+    const onMove = (e: globalThis.MouseEvent): void => set(openKeyHeld(e, IS_MAC))
+    const off = (): void => set(false)
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('keyup', onKey, true)
+    window.addEventListener('mousemove', onMove, { capture: true, passive: true })
+    window.addEventListener('blur', off)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('keyup', onKey, true)
+      window.removeEventListener('mousemove', onMove, { capture: true })
+      window.removeEventListener('blur', off)
+      off()
+    }
+  }, [])
+
+  // A link's tip, as Office's ScreenTip: after the pointer rests on a link for half a second, its
+  // address and how to open it. It is drawn outside the text (the editor's own elements are never
+  // touched), and goes when the pointer leaves the link, the page scrolls, a key is typed, a button
+  // is pressed, or a menu opens.
+  const [linkTip, setLinkTip] = useState<{ left: number; top: number; above: boolean; href: string } | null>(null)
+  const tipRef = useRef<{ anchor: Element | null; timer: number; x: number; y: number }>({ anchor: null, timer: 0, x: 0, y: 0 })
+  const hideTip = useCallback((): void => {
+    const t = tipRef.current
+    window.clearTimeout(t.timer)
+    t.anchor = null
+    setLinkTip((cur) => (cur ? null : cur))
+  }, [])
+  const menuOpen = !!objectMenu || !!canvasMenu
+  const menuOpenRef = useRef(menuOpen)
+  menuOpenRef.current = menuOpen
+  useEffect(() => {
+    if (menuOpen) hideTip()
+  }, [menuOpen, hideTip])
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent): void => {
+      if (e.key !== 'Control' && e.key !== 'Meta' && e.key !== 'Shift' && e.key !== 'Alt') hideTip()
+    }
+    window.addEventListener('keydown', onKey, true)
+    window.addEventListener('blur', hideTip)
+    return () => {
+      window.removeEventListener('keydown', onKey, true)
+      window.removeEventListener('blur', hideTip)
+      window.clearTimeout(tipRef.current.timer)
+    }
+  }, [hideTip])
+  const showTip = (a: Element): void => {
+    const editor = editorAt(a)
+    const link = editor && a.isConnected ? linkUnder(editor.view, a) : null
+    if (!link) return
+    const t = tipRef.current
+    // The line of the link under the pointer, when the link wraps.
+    const r = Array.from(a.getClientRects()).find((box) => t.y >= box.top && t.y <= box.bottom) ?? a.getBoundingClientRect()
+    const above = r.bottom + 72 > window.innerHeight
+    setLinkTip({ left: Math.max(8, Math.min(t.x, window.innerWidth - 368)), top: above ? r.top - 6 : r.bottom + 6, above, href: link.href })
+  }
+  const onLinkOver = (e: React.MouseEvent): void => {
+    const t = tipRef.current
+    t.x = e.clientX
+    t.y = e.clientY
+    const a = (e.target as Element).closest?.('.canvas .tiptap a') ?? null
+    if (a === t.anchor) return
+    hideTip()
+    t.anchor = a
+    if (!a || e.buttons || menuOpenRef.current || document.body.classList.contains('dragging')) return
+    t.timer = window.setTimeout(() => showTip(a), 500)
+  }
+  const onLinkOut = (e: React.MouseEvent): void => {
+    const t = tipRef.current
+    if (t.anchor && !(e.relatedTarget instanceof Node && t.anchor.contains(e.relatedTarget))) hideTip()
+  }
+  const onLinkMove = (e: React.MouseEvent): void => {
+    const t = tipRef.current
+    if (!t.anchor) return
+    t.x = e.clientX
+    t.y = e.clientY
+  }
+
   // The scroll area's width inside its padding, to centre the page in (see canvasLayout). It is
   // measured before the first paint, so the page never shows at the left first, and again whenever
   // the window or the page list changes size. The scroll bar's place is kept (scrollbar-gutter in
@@ -661,10 +752,22 @@ export function Canvas({
         else items.push({ label: 'No spelling suggestions', disabled: true })
         items.push({ label: 'Add to dictionary', onClick: () => void addToDictionary(ed, spelling) }, { separator: true })
       }
-      // A link was right-clicked, or the highlighted text touches one. PageBinder no longer makes
-      // links, so this is the way to drop one that came with pasted text or from 1.2.5.
+      // A link was right-clicked, or the highlighted text touches one: as Office's Open Hyperlink,
+      // Edit Hyperlink, Copy Hyperlink, and Remove Hyperlink. Highlighted text touching several links
+      // offers Remove link only, for all of them.
       const links = extra?.links
-      if (ed && links?.length) items.push({ label: 'Remove link', onClick: () => removeLinks(ed, links) }, { separator: true })
+      const link = extra?.link
+      const editTarget = link ? extra?.linkTarget : undefined
+      if (ed && links?.length && link && editTarget) {
+        items.push(
+          { label: 'Open link', disabled: !canOpenAddress(link.href), onClick: () => void window.pagebinder.link.open(link.href) },
+          { label: 'Edit link…', onClick: () => onLinkDialog(editTarget) },
+          { label: 'Copy link', onClick: () => void window.pagebinder.link.copy(link.href) },
+          { label: 'Remove link', onClick: () => removeLinks(ed, links) },
+          { separator: true }
+        )
+      } else if (ed && links?.length) items.push({ label: 'Remove link', onClick: () => removeLinks(ed, links) }, { separator: true })
+      const addTarget = !links?.length ? extra?.linkTarget : undefined
       if (ed) {
         // A picture inside the text is selected: its wrap and size.
         const sel = ed.state.selection
@@ -702,6 +805,8 @@ export function Canvas({
           items.push({ label: 'Insert picture…', onClick: () => onInsertTextPicture(obj.id, extra?.at ?? { x: 0, y: 0 }) })
           // A picture cut or copied earlier goes in where the box was right-clicked.
           if (canPastePicture) items.push({ label: 'Paste picture', onClick: () => onPastePictureIntoBox(obj.id, extra?.at ?? { x: 0, y: 0 }) })
+          // Not on a link: a link for the highlighted text, or at the place pressed (Insert > Link, Ctrl+K).
+          if (addTarget) items.push({ label: 'Add link…', onClick: () => onLinkDialog(addTarget) })
           items.push({ separator: true })
         }
         // Line spacing for the paragraphs the selection touches, and the default for new text boxes.
@@ -794,6 +899,12 @@ export function Canvas({
     <div
       ref={scrollRef}
       className={`canvas-scroll${showBorder ? ' bordered' : ''}`}
+      onMouseOver={onLinkOver}
+      onMouseOut={onLinkOut}
+      onMouseMove={onLinkMove}
+      onMouseDownCapture={hideTip}
+      onScroll={hideTip}
+      onWheel={hideTip}
       onDragOver={(e) => {
         if (Array.from(e.dataTransfer.items).some((i) => i.kind === 'file')) e.preventDefault()
       }}
@@ -807,6 +918,9 @@ export function Canvas({
         style={{ width: canvasWidth, height: canvasHeight, transform: `scale(${zoom})`, transformOrigin: '0 0' }}
         onClick={onCanvasClick}
         onMouseDownCapture={(e) => {
+          // Ctrl+click (Cmd+click) on a link opens it and changes nothing else: the keyboard and any
+          // highlight stay where they are (TextContainer).
+          if (isOpenClick(e, IS_MAC) && (e.target as Element).closest?.('.tiptap a')) return
           // A press on the page takes the keyboard back from a row of the page list with groups.
           // Pictures, shapes, file cards, and a text box's frame keep the focus where it was when
           // pressed, and that row would go on taking Delete and Ctrl/Cmd+C, X, V from them.
@@ -925,6 +1039,12 @@ export function Canvas({
       </div>
       </div>
       {objectMenu && <ContextMenu x={objectMenu.x} y={objectMenu.y} items={menuItems(objectMenu.id, objectMenu.tableEditor, objectMenu.textEditor, objectMenu.extra)} onClose={() => setObjectMenu(null)} />}
+      {linkTip && (
+        <div className="link-tip" role="tooltip" style={{ left: linkTip.left, top: linkTip.top, ...(linkTip.above ? { transform: 'translateY(-100%)' } : {}) }}>
+          <div className="link-tip-address">{!linkTip.href ? 'No address' : linkTip.href.length > 300 ? `${linkTip.href.slice(0, 299)}…` : linkTip.href}</div>
+          <div className="link-tip-hint">{linkTipHint(linkTip.href, IS_MAC)}</div>
+        </div>
+      )}
       {canvasMenu && (
         <ContextMenu
           x={canvasMenu.x}

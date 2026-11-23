@@ -3,7 +3,7 @@
  * ever refers to files by notebook-relative paths; every path is resolved and
  * containment-checked in the storage layer.
  */
-import { ipcMain, dialog, BrowserWindow, shell, app } from 'electron'
+import { ipcMain, dialog, BrowserWindow, shell, app, clipboard } from 'electron'
 import type { PageDoc, NotebookTree, PaperSettings } from '../shared/types'
 import { NEW_NOTEBOOK_PAPER } from '../shared/types'
 import {
@@ -30,6 +30,7 @@ import { restoreSnapshot, copySnapshotToNewPage, readValidPage } from './storage
 import { renderPageHtml } from '../shared/render/renderPage'
 import { notebookUrl } from './protocol'
 import { readDoc, aboutInfo, userFullName, type DocName } from './about'
+import { openLink } from './links'
 import { listTemplates, saveAsTemplate, createPageFromTemplate, setSectionDefaultTemplate, sectionDefaultTemplate, ensureTemplatesNotebook, templateSections, findTemplate, templateIdOf, TEMPLATES_NOTEBOOK } from './storage/templates'
 import { movePage, copyPage, moveContainer, copyContainer, recycleContainer } from './storage/copymove'
 import { readJson, writeJson } from './storage/notebook'
@@ -591,6 +592,12 @@ export function registerIpc(): void {
   })
   ipcMain.handle('file:reveal', async (_e, rel: string) => {
     shell.showItemInFolder(resolveInside(requireRoot(), rel))
+  })
+  // A link's address, in the default browser or mail program (Ctrl+click, or Open link).
+  ipcMain.handle('link:open', (_e, href: unknown) => openLink(href))
+  // Copy link: the address as text. The page's own clipboard needs the window to have focus.
+  ipcMain.handle('link:copy', (_e, href: unknown) => {
+    if (typeof href === 'string') clipboard.writeText(href)
   })
   /* ---------- history, recycle, verify ---------- */
   ipcMain.handle('page:snapshotHtml', async (_e, relIn: string, name: string) => {

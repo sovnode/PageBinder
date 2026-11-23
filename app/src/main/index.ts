@@ -1,4 +1,4 @@
-import { app, BrowserWindow, Menu, dialog, screen, session, shell, systemPreferences, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, Menu, dialog, screen, session, systemPreferences, type MenuItemConstructorOptions } from 'electron'
 import { join, resolve } from 'node:path'
 import { existsSync, readFileSync, statSync } from 'node:fs'
 import { registerIpc, closeCurrentNotebookSync } from './ipc'
@@ -7,6 +7,7 @@ import { registerScheme, registerProtocolHandler } from './protocol'
 import { chooseSettingsFolder, decideFirstRun, earlierSettings, firstRunQuestion, readInstallRecord, setAsideEarlierSettings, writeInstallRecord } from './settingsFolder'
 import { changeViewSetting, loadViewSettings, viewSettings, viewSettingsWritesPending, whenViewSettingsWritten } from './viewSettings'
 import { appWindow } from './windows'
+import { openLink } from './links'
 import type { ViewSettings } from '../shared/types'
 
 registerScheme()
@@ -123,8 +124,11 @@ function createWindow(): BrowserWindow {
       win.setBounds(bounds)
     }
   }
+  // Links in a text box open only through link:open (Ctrl+click or Open link); Chromium opens none of
+  // them by itself, not even on Ctrl+click. Anything else that asks for a window gets none, and a web
+  // address goes to the default browser (through the same test seam, see links.ts).
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://') || url.startsWith('https://')) void shell.openExternal(url)
+    if (url.startsWith('http://') || url.startsWith('https://')) void openLink(url)
     return { action: 'deny' }
   })
   // Windows underlines misspelled words with its own spelling checker, which the page cannot ask
@@ -228,7 +232,11 @@ function buildMenu(): void {
         { label: 'Text Box', accelerator: 'CmdOrCtrl+Shift+X', click: () => send('menu:insertTextBox') },
         { label: 'Picture…', accelerator: 'CmdOrCtrl+Shift+I', click: () => send('menu:insertImage') },
         { label: 'File Attachment…', accelerator: 'CmdOrCtrl+Shift+A', click: () => send('menu:insertFile') },
-        { label: 'Table', accelerator: 'CmdOrCtrl+Shift+T', click: () => send('menu:insertTable') }
+        { label: 'Table', accelerator: 'CmdOrCtrl+Shift+T', click: () => send('menu:insertTable') },
+        { type: 'separator' },
+        // Adds a link to the highlighted text or at the caret, or edits the link the caret is in, as
+        // Ctrl+K does in Microsoft Office. Sent to the window on screen even when none has focus.
+        { id: 'insertLink', label: 'Link…', accelerator: 'CmdOrCtrl+K', click: () => appWindow()?.webContents.send('menu:insertLink') }
       ]
     },
     {

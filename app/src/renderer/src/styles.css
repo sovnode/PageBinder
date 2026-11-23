@@ -237,6 +237,18 @@ input { font: inherit; color: inherit; }
 .dialog input { padding: 7px 9px; border: 1px solid var(--border-strong); border-radius: var(--radius); font-size: 13px; }
 .dialog p { margin: 0; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 18px; }
+/* Add link and Edit link (Dialog.tsx). */
+.link-dialog { width: 420px; max-width: calc(100vw - 32px); }
+.link-dialog label + label, .link-dialog .dialog-note + label { margin-top: 12px; }
+.link-dialog input:disabled { background: var(--bg); color: var(--text-2); }
+.dialog .dialog-note { margin-top: 4px; font-size: 11px; color: var(--muted); }
+.dialog .dialog-message { margin-top: 6px; font-size: 12px; color: var(--danger); }
+/* A link's address and how to open it, shown after the pointer rests on the link (Canvas.tsx). */
+.link-tip { position: fixed; z-index: 55; max-width: 360px; padding: 6px 9px; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 6px; box-shadow: 0 4px 12px rgba(0, 0, 0, 0.15); font-size: 12px; line-height: 1.35; pointer-events: none; }
+.link-tip-address { color: var(--text); overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 3; -webkit-box-orient: vertical; overflow: hidden; }
+.link-tip-hint { margin-top: 2px; color: var(--text-2); font-weight: 600; }
+/* Ctrl (Cmd on macOS) held over a link that opens: the hand, as in Office, since Ctrl+click opens it. */
+.link-open-key .canvas .tiptap a[href^="http://" i], .link-open-key .canvas .tiptap a[href^="https://" i], .link-open-key .canvas .tiptap a[href^="mailto:" i] { cursor: pointer; }
 .context-menu { position: fixed; z-index: 60; background: var(--surface); border: 1px solid var(--border-strong); border-radius: 8px; padding: 4px; min-width: 170px; max-height: calc(100vh - 16px); overflow-y: auto; box-shadow: 0 6px 18px rgba(0, 0, 0, 0.15); }
 .context-item { display: block; width: 100%; text-align: left; border: none; padding: 6px 10px; border-radius: 4px; }
 .context-separator { height: 1px; background: var(--border); margin: 4px 2px; }
