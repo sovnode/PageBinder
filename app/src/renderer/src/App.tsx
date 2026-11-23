@@ -38,6 +38,7 @@ import type { AnchoredPicture } from '@shared/types'
 import { textAreaWidth, TEXT_BOX_INSET } from '@shared/render/anchoredPictures'
 import { applyLink, linkTargetFromSelection, type LinkTarget } from './links'
 import { normaliseAddress } from '@shared/linkAddress'
+import { pageToOpen, remapLastPages } from '@shared/lastPages'
 
 interface PageState {
   relPath: string
@@ -128,6 +129,26 @@ export function App(): JSX.Element {
 
   const pageRef = useRef<PageState | null>(null)
   pageRef.current = page
+  /**
+   * The page last opened in each section of the open notebook (page ID by section path): opening a
+   * section goes back to it. Kept for the session per notebook (by root), and filled when a notebook
+   * opens from what this computer remembers (`lastPagesReady`), which the main process keeps by
+   * permanent IDs for notebooks in the Recent list only. The Templates notebook, which is not in that
+   * list, is remembered for the session only.
+   */
+  const lastPagesByRoot = useRef(new Map<string, Map<string, string>>())
+  const lastPages = useRef(new Map<string, string>())
+  const lastPagesReady = useRef<Promise<void>>(Promise.resolve())
+  /** A page was opened: remember it for its section, here and (without waiting) on this computer. */
+  const rememberOpened = useCallback((pageRel: string, docId: string): void => {
+    const sec = sectionOfPage(pageRel)
+    // The ID the page list knows the page by, which is the page's own except for a damaged page.
+    const id = (treeRef.current && findSection(treeRef.current, sec)?.pages.find((p) => p.relPath === pageRel)?.id) || docId
+    if (lastPages.current.get(sec) === id) return
+    lastPages.current.delete(sec)
+    lastPages.current.set(sec, id)
+    void window.pagebinder.notebook.rememberSectionPage(pageRel, id)
+  }, [])
   const draftTimer = useRef<number | undefined>(undefined)
   const saveTimer = useRef<number | undefined>(undefined)
   const saving = useRef<Promise<void> | null>(null)
@@ -188,6 +209,10 @@ export function App(): JSX.Element {
     if (clip && clip.fromRoot === root) clip.fromRel = fix(clip.fromRel)
     // The page list with groups keeps which rows are open by path.
     if (treeRef.current) remapOpenState(treeRef.current.meta.id, from, to)
+    // So does the page last opened in each section (in place: a notebook's map is filled once it arrives).
+    const remembered = remapLastPages(lastPages.current, from, to)
+    lastPages.current.clear()
+    for (const [rel, id] of remembered) lastPages.current.set(rel, id)
   }
 
   // Errors from the main process arrive as "Error invoking remote method 'x': Error: message".
@@ -405,6 +430,8 @@ export function App(): JSX.Element {
         lastHistoryKey.current = null
         setPage({ ...loaded, dirty: false, version: 0 })
         setSaveStatus('saved')
+        // Every page shown, by any route, is the one its section opens on next time.
+        rememberOpened(loaded.relPath, loaded.doc.id)
         if (loaded.notices.some((n) => n.kind === 'recovered-from-history' || n.kind === 'no-valid-version')) {
           setTree(await reloadTree())
         }
@@ -412,7 +439,7 @@ export function App(): JSX.Element {
         fail(err)
       }
     },
-    [savePage, reloadTree]
+    [savePage, reloadTree, rememberOpened]
   )
 
   /**
@@ -429,12 +456,16 @@ export function App(): JSX.Element {
     [openPage]
   )
 
+  /** Open a section on the page last opened in it, while that page is still there; else its first page. */
   const selectSection = useCallback(
     async (t: NotebookTree, rel: string | null): Promise<void> => {
       setSearch(null)
       setSectionRel(rel)
       const section = findSection(t, rel)
-      await openPage(section?.pages[0]?.relPath ?? null)
+      // Straight after a notebook opens, what this computer remembers may still be on its way (it is
+      // waited for a moment at most: a slow disk never holds up opening the section).
+      if (section && section.pages.length > 1) await Promise.race([lastPagesReady.current, new Promise<void>((r) => window.setTimeout(r, 1500))])
+      await openPage(pageToOpen(section?.pages, rel ? lastPages.current.get(rel) : undefined))
     },
     [openPage]
   )
@@ -464,6 +495,22 @@ export function App(): JSX.Element {
       if (t.regenerated.length) {
         setError(`Some notebook metadata was missing and has been rebuilt with defaults: ${t.regenerated.join(', ')}`)
       }
+      // The page last opened in each section: this session's for this notebook, then what this
+      // computer remembers for the sections not opened in this session yet. Nothing waits for it
+      // but opening a section.
+      let mine = lastPagesByRoot.current.get(t.root)
+      if (!mine) {
+        mine = new Map()
+        lastPagesByRoot.current.set(t.root, mine)
+      }
+      const fill = mine
+      lastPages.current = fill
+      lastPagesReady.current = window.pagebinder.notebook.lastPages().then(
+        (stored) => {
+          for (const [rel, id] of Object.entries(stored)) if (!fill.has(rel)) fill.set(rel, id)
+        },
+        () => undefined
+      )
       // Back to the page last opened in this notebook, when it still exists; else the first page.
       const last = await window.pagebinder.notebook.lastPage().catch(() => null)
       const lastSection = last ? last.slice(0, last.lastIndexOf('/')) : null

@@ -38,7 +38,7 @@ import type { SectionMeta } from '../shared/types'
 import { promises as fs } from 'node:fs'
 import { dirname, basename, join as joinPath, resolve as resolvePath } from 'node:path'
 import { SECTION_META, GROUP_META, PAGE_DOC } from './storage/paths'
-import { createSection, createGroup, renameContainer, setSectionColor, setContainerInactive, setPagesInactive } from './storage/section'
+import { createSection, createGroup, renameContainer, setSectionColor, setContainerInactive, setPagesInactive, sectionIdAt, sectionIdsByRel } from './storage/section'
 import {
   createPage,
   loadPage,
@@ -50,7 +50,8 @@ import {
   renamePage,
   deletePage
 } from './storage/page'
-import { readRecent, rememberRecent, forgetRecent, rememberLastPage, lastPageOf } from './recent'
+import { readRecent, rememberRecent, forgetRecent, rememberLastPage, lastPageOf, lastPagesOf, rememberSectionPage, pruneSectionPages } from './recent'
+import { lastPagesByPath } from '../shared/lastPages'
 import { notebookProperties } from './properties'
 import { viewSettings } from './viewSettings'
 import { appWindow } from './windows'
@@ -69,6 +70,11 @@ async function appendRendererLog(text: string): Promise<void> {
   }
 }
 let lastTree: NotebookTree | undefined
+/**
+ * The permanent IDs of the open notebook's sections when the window asked for the pages last opened
+ * in them (notebook:lastPages): the page remembered for any other section is dropped on the next write.
+ */
+let liveSections: { root: string; ids: Set<string> } | undefined
 
 function broadcast(channel: string, payload: unknown): void {
   for (const win of BrowserWindow.getAllWindows()) win.webContents.send(channel, payload)
@@ -341,7 +347,8 @@ async function pickPaths(title: string): Promise<string[]> {
 
 export function registerIpc(): void {
   /* ---------- notebooks ---------- */
-  ipcMain.handle('notebook:recent', () => readRecent())
+  // What is remembered for each section stays in the main process: the start screen needs none of it.
+  ipcMain.handle('notebook:recent', async () => (await readRecent()).map(({ lastPages: _sections, ...r }) => r))
   ipcMain.handle('notebook:forget', (_e, root: string) => forgetRecent(root))
   // Only a notebook in the Recent list can be opened in Finder or Explorer from the start screen.
   ipcMain.handle('notebook:openFolder', async (_e, root: string) => {
@@ -364,6 +371,29 @@ export function registerIpc(): void {
   ipcMain.handle('notebook:startupRoot', async () => process.env['PAGEBINDER_OPEN'] ?? process.argv.find((a) => a.endsWith('.pagebinder') || a.includes('notebook.json')) ?? (await readRecent())[0]?.root ?? null)
   ipcMain.handle('notebook:properties', () => notebookProperties(requireRoot()))
   ipcMain.handle('notebook:lastPage', () => (currentRoot ? lastPageOf(currentRoot) : null))
+  // The page last opened in each section of the open notebook, by section path. It is kept on this
+  // computer by permanent IDs (renames and moves keep it), and only for notebooks in the Recent list.
+  ipcMain.handle('notebook:lastPages', async () => {
+    const root = currentRoot
+    if (!root) return {}
+    const [stored, found] = await Promise.all([lastPagesOf(root), sectionIdsByRel(root)])
+    if (currentRoot !== root) return {}
+    // Sections no longer in the notebook are forgotten, but only after a full look at its folders.
+    liveSections = found.complete ? { root, ids: new Set(found.ids.values()) } : undefined
+    if (liveSections) pruneSectionPages(root, liveSections.ids)
+    return lastPagesByPath(stored, found.ids)
+  })
+  // A page was opened: remember it for its section. The window does not wait for this.
+  ipcMain.handle('notebook:rememberSectionPage', (_e, pageRel: unknown, pageId: unknown) => {
+    const root = currentRoot
+    if (!root || typeof pageRel !== 'string' || typeof pageId !== 'string' || !pageId) return
+    // The section's ID is read straight away (following the page if its folder has just moved), and
+    // the write is queued now, so writes keep the order the pages were opened in.
+    const sectionId = livePage(pageRel)
+      .then((rel) => sectionIdAt(root, parentOf(rel)))
+      .catch(() => null)
+    rememberSectionPage(root, sectionId, pageId, liveSections?.root === root ? liveSections.ids : null)
+  })
 
   ipcMain.handle('notebook:pickFolder', async () => {
     const win = appWindow()

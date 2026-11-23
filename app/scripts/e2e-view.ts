@@ -14,6 +14,7 @@ import { tmpdir } from 'node:os'
 import { createNotebook } from '../src/main/storage/notebook'
 import { createGroup, createSection, setContainerInactive, setPagesInactive } from '../src/main/storage/section'
 import { createPage } from '../src/main/storage/page'
+import { ensureTemplatesNotebook } from '../src/main/storage/templates'
 import type { NotebookMeta, PageDoc } from '../src/shared/types'
 
 function assert(cond: unknown, msg: string): asserts cond {
@@ -424,6 +425,7 @@ async function main(): Promise<void> {
   await again.app.close()
 
   await groupsInPageList(base, userData)
+  await lastPageInSection(base, userData)
   process.stdout.write(`\nPASS: view. Files kept at ${base}\n`)
 }
 
@@ -818,6 +820,284 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   assert(race.moved === 'Vendors2' && race.during === 'ok' && race.after === 'ok' && draftThere, `drafts sent during and after the rename land in the renamed folder (${JSON.stringify(race)}, draft there: ${draftThere})`)
   step('a page’s draft sent while its group is renamed, or naming the old folder, is kept in the new folder')
   await again.app.close()
+}
+
+/**
+ * 6. A section opens on the page last opened in it (it used to open on its first page, the oldest),
+ *    while that page is still in it. This is kept on this computer in recent-notebooks.json, by the
+ *    section's and page's permanent IDs, never in the notebook: renames keep it, a restart keeps it.
+ */
+async function lastPageInSection(base: string, userData: string): Promise<void> {
+  const name = 'Last page notebook'
+  const root = await createNotebook(base, name)
+  const alpha = await createSection(root, '', 'Alpha', '#1D9E75')
+  await createPage(root, alpha, 'Alpha one')
+  const alpha2 = await createPage(root, alpha, 'Alpha two')
+  const alpha3 = await createPage(root, alpha, 'Alpha three')
+  const beta = await createSection(root, '', 'Beta', '#378ADD')
+  await createPage(root, beta, 'Beta one')
+  const beta2 = await createPage(root, beta, 'Beta two')
+  const clients = await createGroup(root, '', 'Clients')
+  const rex = await createSection(root, clients, 'Rex', '#D85A30')
+  const rex1 = await createPage(root, rex, 'Rex one')
+  const rex2 = await createPage(root, rex, 'Rex two')
+  // The Templates notebook, which is not in the Recent list, with two sections.
+  const tdir = join(userData, 'Templates notebook')
+  await ensureTemplatesNotebook(tdir)
+  const forms = await createSection(tdir, '', 'Forms')
+  await createPage(tdir, forms, 'Form one')
+  await createPage(tdir, forms, 'Form two')
+  const letters = await createSection(tdir, '', 'Letters')
+  await createPage(tdir, letters, 'Letter one')
+
+  const read = async (file: string): Promise<string> => fs.readFile(file, 'utf8')
+  const metaFiles = [join(root, 'notebook.json'), join(root, alpha, 'section.json'), join(root, beta, 'section.json'), join(root, clients, 'group.json'), join(root, rex, 'section.json')]
+  const metaBefore = new Map<string, string>()
+  for (const f of metaFiles) metaBefore.set(f, await read(f))
+  const idOf = async (sec: string): Promise<string> => (JSON.parse(await read(join(root, sec, 'section.json'))) as { id: string }).id
+  const ids = { alpha: await idOf(alpha), beta: await idOf(beta), rex: await idOf(rex) }
+  const betaKeys = Object.keys(JSON.parse(await read(join(root, beta, 'section.json'))) as object).sort()
+
+  /** What recent-notebooks.json keeps for a notebook's sections, once `ok` holds (5 s at most). */
+  const kept = async (nb: string, ok: (m: Record<string, string> | undefined) => boolean): Promise<Record<string, string> | undefined> => {
+    let got: Record<string, string> | undefined
+    for (let i = 0; i < 100; i++) {
+      try {
+        const list = JSON.parse(await read(join(userData, 'recent-notebooks.json'))) as { root: string; lastPages?: Record<string, string> }[]
+        got = list.find((r) => r.root === nb)?.lastPages
+        if (ok(got)) return got
+      } catch {
+        /* being written */
+      }
+      await new Promise((r) => setTimeout(r, 50))
+    }
+    return got
+  }
+  const inRecent = async (nb: string): Promise<boolean> => (JSON.parse(await read(join(userData, 'recent-notebooks.json'))) as { root: string }[]).some((r) => r.root === nb)
+
+  const started = async (): Promise<{ app: ElectronApplication; page: Page }> => {
+    const opened = await launch(userData, root)
+    // GitHub's macOS window is the smallest the tests meet.
+    await opened.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.isVisible())!.setSize(1024, 642))
+    return opened
+  }
+  /** Wait until the tab `tab` is on and its page list marks `title` as the page open; then check it. */
+  const shows = async (p: Page, tab: string, title: string, what: string): Promise<void> => {
+    const now = (): Promise<{ tab: string | null; title: string | null }> => p.evaluate(() => ({ tab: document.querySelector('.section-tabs .tab.on')?.textContent ?? null, title: document.querySelector('.page-list .page-row.on .page-title-text')?.textContent ?? null }))
+    await p
+      .waitForFunction(({ t, n }) => document.querySelector('.section-tabs .tab.on')?.textContent === t && document.querySelector('.page-list .page-row.on .page-title-text')?.textContent === n, { t: tab, n: title }, { timeout: 5000 })
+      .catch(() => undefined)
+    const got = await now()
+    assert(got.tab === tab && got.title === title, `${what}: ${tab} shows ${title} (${JSON.stringify(got)})`)
+  }
+  const tab = (p: Page, label: string): ReturnType<Page['locator']> => p.locator('.section-tabs .tab:not(.group):not(.add)', { hasText: new RegExp(`^${label}$`) })
+  const groupTab = (p: Page, label: string): ReturnType<Page['locator']> => p.locator('.section-tabs .tab.group', { hasText: label })
+  const row = (p: Page, title: string): ReturnType<Page['locator']> => p.locator('.page-list .page-row', { has: p.locator('.page-title-text', { hasText: new RegExp(`^${title}$`) }) })
+  const toNotebookLevel = async (p: Page): Promise<void> => {
+    await p.locator('.breadcrumb .crumb', { hasText: name }).click()
+  }
+  const startScreen = async (p: Page): Promise<void> => {
+    await p.locator('.notebook-button').click()
+    await p.locator('.context-item', { hasText: 'Switch notebook' }).click()
+    await p.waitForSelector('.welcome')
+  }
+
+  // The first time, a section opens on its first page, as before.
+  const { app, page } = await started()
+  await shows(page, 'Alpha', 'Alpha one', 'a notebook opened for the first time')
+  // Open the third page, go to another section, come back: the third page opens.
+  await row(page, 'Alpha three').click()
+  await shows(page, 'Alpha', 'Alpha three', 'the third page opens from the list')
+  await tab(page, 'Beta').click()
+  await shows(page, 'Beta', 'Beta one', 'a section not opened before')
+  await row(page, 'Beta two').click()
+  await shows(page, 'Beta', 'Beta two', 'the second page opens from the list')
+  await tab(page, 'Alpha').click()
+  await shows(page, 'Alpha', 'Alpha three', 'back in the first section')
+  await tab(page, 'Beta').click()
+  await shows(page, 'Beta', 'Beta two', 'back in the second section')
+  const kept1 = await kept(root, (m) => m?.[ids.alpha] === alpha3.doc.id && m?.[ids.beta] === beta2.doc.id)
+  assert(kept1?.[ids.alpha] === alpha3.doc.id && kept1[ids.beta] === beta2.doc.id && Object.keys(kept1).length === 2, `recent-notebooks.json keeps each section's page by permanent IDs (${JSON.stringify(kept1)})`)
+  for (const [f, was] of metaBefore) assert((await read(f)) === was, `${f} is untouched: nothing of this is kept in the notebook`)
+  step('a section opens on the page last opened in it, kept on this computer by permanent IDs, never in the notebook')
+
+  // Renaming the section (while another is open) keeps it.
+  await tab(page, 'Alpha').click({ button: 'right' })
+  await page.locator('.context-item', { hasText: /^Rename…$/ }).click()
+  await page.locator('.dialog input').fill('Alpha renamed')
+  await page.locator('.dialog button[type=submit]').click()
+  await page.waitForSelector('.dialog', { state: 'detached' })
+  await tab(page, 'Alpha renamed').waitFor()
+  await shows(page, 'Beta', 'Beta two', 'renaming another section')
+  await tab(page, 'Alpha renamed').click()
+  await shows(page, 'Alpha renamed', 'Alpha three', 'the renamed section')
+  // So does renaming the page.
+  await page.locator('.page-list .page-row.on').dblclick()
+  await page.locator('.page-row.renaming input').fill('Alpha third')
+  await page.keyboard.press('Enter')
+  await shows(page, 'Alpha renamed', 'Alpha third', 'the renamed page')
+  await tab(page, 'Beta').click()
+  await shows(page, 'Beta', 'Beta two', 'the other section')
+  await tab(page, 'Alpha renamed').click()
+  await shows(page, 'Alpha renamed', 'Alpha third', 'the section of the renamed page')
+  const kept2 = await kept(root, () => true)
+  assert(kept2?.[ids.alpha] === alpha3.doc.id && Object.keys(kept2).length === 2, `the renames change nothing kept (${JSON.stringify(kept2)})`)
+  step('renaming the section, or the page, keeps the page it opens on')
+
+  // A group's tab opens the group's first section on its last page; so does the breadcrumb.
+  await groupTab(page, 'Clients').click()
+  await shows(page, 'Rex', 'Rex one', 'a group opened for the first time')
+  await row(page, 'Rex two').click()
+  await shows(page, 'Rex', 'Rex two', 'a page in the group')
+  await toNotebookLevel(page)
+  await shows(page, 'Alpha renamed', 'Alpha third', 'the breadcrumb back to the notebook')
+  await groupTab(page, 'Clients').click()
+  await shows(page, 'Rex', 'Rex two', 'the group again')
+  step('a group’s tab, and the breadcrumb, open the first section on the page last opened in it')
+
+  // The Templates notebook is not in the Recent list, so nothing is kept for it on this computer: it
+  // is remembered while PageBinder runs, also after another notebook was opened meanwhile.
+  await startScreen(page)
+  await page.locator('.recent-list button', { hasText: 'Templates' }).first().click()
+  await page.waitForSelector('.notebook-button.templates')
+  await shows(page, 'Forms', 'Form one', 'the Templates notebook')
+  await row(page, 'Form two').click()
+  await shows(page, 'Forms', 'Form two', 'a second template')
+  await tab(page, 'Letters').click()
+  await shows(page, 'Letters', 'Letter one', 'another section of templates')
+  await tab(page, 'Forms').click()
+  await shows(page, 'Forms', 'Form two', 'back in the first section of templates')
+  await startScreen(page)
+  await page.locator('.recent-list button', { hasText: name }).first().click()
+  await page.waitForSelector('.notebook-button:not(.templates)')
+  await shows(page, 'Rex', 'Rex two', 'the notebook reopened on its last page, as before')
+  await startScreen(page)
+  await page.locator('.recent-list button', { hasText: 'Templates' }).first().click()
+  await page.waitForSelector('.notebook-button.templates')
+  await shows(page, 'Forms', 'Form two', 'the Templates notebook opened again in the same run')
+  assert(!(await inRecent(tdir)), 'the Templates notebook stays out of the Recent list')
+  step('the Templates notebook, not in the Recent list, is remembered while PageBinder runs')
+
+  // Quitting straight after a page opens still keeps it.
+  await startScreen(page)
+  await page.locator('.recent-list button', { hasText: name }).first().click()
+  await page.waitForSelector('.notebook-button:not(.templates)')
+  await shows(page, 'Rex', 'Rex two', 'back in the notebook')
+  await toNotebookLevel(page)
+  await shows(page, 'Alpha renamed', 'Alpha third', 'the notebook level')
+  await row(page, 'Alpha two').click()
+  await shows(page, 'Alpha renamed', 'Alpha two', 'a page opened just before quitting')
+  await app.close()
+
+  // After a restart: the notebook's last page opens as before, and each section's is still kept.
+  const again = await started()
+  const p2 = again.page
+  await shows(p2, 'Alpha renamed', 'Alpha two', 'after a restart, the page opened last in the notebook')
+  await tab(p2, 'Beta').click()
+  await shows(p2, 'Beta', 'Beta two', 'after a restart, the second section')
+  await groupTab(p2, 'Clients').click()
+  await shows(p2, 'Rex', 'Rex two', 'after a restart, the group')
+  await toNotebookLevel(p2)
+  await shows(p2, 'Alpha renamed', 'Alpha two', 'after a restart, the breadcrumb')
+  const kept3 = await kept(root, (m) => m?.[ids.alpha] === alpha2.doc.id)
+  assert(kept3?.[ids.alpha] === alpha2.doc.id && kept3[ids.beta] === beta2.doc.id && kept3[ids.rex] === rex2.doc.id, `recent-notebooks.json still keeps every section's page (${JSON.stringify(kept3)})`)
+  step('quitting straight after opening a page keeps it, and after a restart every section opens where it was left')
+
+  // A page moved out of the section: the section opens on its first page; where it went, on it.
+  await row(p2, 'Alpha two').click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Cut page$/ }).click()
+  await tab(p2, 'Beta').click()
+  await shows(p2, 'Beta', 'Beta two', 'the section to paste into')
+  await p2.locator('.page-list-head .icon').click()
+  await p2.locator('.context-item', { hasText: 'Paste page here: Alpha two' }).click()
+  await shows(p2, 'Beta', 'Alpha two', 'the page pasted into the second section')
+  await tab(p2, 'Alpha renamed').click()
+  await shows(p2, 'Alpha renamed', 'Alpha one', 'the section the page moved out of')
+  await tab(p2, 'Beta').click()
+  await shows(p2, 'Beta', 'Alpha two', 'the section the page moved into')
+  step('after its page moved out, a section opens on its first page; the page’s new section opens on it')
+
+  // With View > Show Groups in Page List: a section heading still only folds and unfolds, and a page
+  // deleted from the list there, the one last opened in its section, leaves that section opening on
+  // its first page. A page opened from that list is remembered too.
+  await row(p2, 'Beta two').click()
+  await shows(p2, 'Beta', 'Beta two', 'a page to delete later')
+  await tab(p2, 'Alpha renamed').click()
+  await shows(p2, 'Alpha renamed', 'Alpha one', 'the first section again')
+  const alpha1Rel = `Alpha renamed/${(await fs.readdir(join(root, 'Alpha renamed'))).find((n) => n.startsWith('Alpha one'))!}`
+  await clickViewItem(again.app, 'groupsInPageList')
+  await p2.waitForSelector('.page-tree [role=tree]')
+  const current = (): Promise<string | null> => p2.evaluate(() => document.querySelector('.page-tree [aria-current="page"]')?.getAttribute('data-rel') ?? null)
+  await p2.waitForFunction((rel) => document.querySelector('.page-tree [aria-current="page"]')?.getAttribute('data-rel') === rel, alpha1Rel)
+  const was = await expanded(p2, beta)
+  await treeRow(p2, beta).click()
+  await p2.waitForTimeout(300)
+  const folded = await expanded(p2, beta)
+  assert(was !== folded && (folded === 'true' || folded === 'false'), `a section heading folds or unfolds (${was} to ${folded})`)
+  assert((await current()) === alpha1Rel && (await p2.locator('.section-tabs .tab.on').innerText()) === 'Alpha renamed', `a section heading opens nothing (open: ${await current()})`)
+  if (folded === 'false') await treeRow(p2, beta).click()
+  await treeRow(p2, beta2.relPath).click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Delete page$/ }).click()
+  await p2.locator('.dialog', { hasText: 'Delete page' }).waitFor()
+  await p2.locator('.dialog button[type=submit]').click()
+  await treeRow(p2, beta2.relPath).waitFor({ state: 'detached' })
+  assert((await current()) === alpha1Rel, 'deleting a page of another section leaves the open page open')
+  if ((await expanded(p2, clients)) === 'false') await treeRow(p2, clients).click()
+  if ((await expanded(p2, rex)) === 'false') await treeRow(p2, rex).click()
+  await treeRow(p2, rex1.relPath).click()
+  await p2.waitForFunction((rel) => document.querySelector('.page-tree [aria-current="page"]')?.getAttribute('data-rel') === rel, rex1.relPath)
+  await clickViewItem(again.app, 'groupsInPageList')
+  await p2.waitForSelector('.page-tree', { state: 'detached' })
+  await shows(p2, 'Rex', 'Rex one', 'the page opened from the list with groups')
+  await toNotebookLevel(p2)
+  await shows(p2, 'Alpha renamed', 'Alpha one', 'the notebook level once more')
+  await tab(p2, 'Beta').click()
+  await shows(p2, 'Beta', 'Beta one', 'the section whose last page was deleted')
+  await groupTab(p2, 'Clients').click()
+  await shows(p2, 'Rex', 'Rex one', 'the group whose page was opened from the list with groups')
+  const betaNow = JSON.parse(await read(join(root, beta, 'section.json'))) as object
+  assert(JSON.stringify(Object.keys(betaNow).sort()) === JSON.stringify(betaKeys), `section.json has no new fields (${Object.keys(betaNow).join(', ')})`)
+  step('in the list with groups a section heading only folds; a deleted page leaves its section opening on its first page')
+
+  // A section deleted is forgotten the next time the notebook opens; the others are kept.
+  await toNotebookLevel(p2)
+  await shows(p2, 'Alpha renamed', 'Alpha one', 'the notebook level before deleting a section')
+  await tab(p2, 'Beta').click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Delete section…$/ }).click()
+  await p2.locator('.dialog button[type=submit]').click()
+  await tab(p2, 'Beta').waitFor({ state: 'detached' })
+  await again.app.close()
+  const third = await started()
+  await third.page.locator('.page-list .page-row.on').waitFor()
+  const kept4 = await kept(root, (m) => !!m && !(ids.beta in m))
+  assert(kept4 && !(ids.beta in kept4) && kept4[ids.alpha] && kept4[ids.rex] === rex1.doc.id, `the deleted section is forgotten, the others kept (${JSON.stringify(kept4)})`)
+  step('a deleted section is forgotten on this computer the next time the notebook opens')
+
+  // A section made since the notebook opened is kept too, also after a page of another section opens.
+  const p3 = third.page
+  await shows(p3, 'Alpha renamed', 'Alpha one', 'the notebook opened again')
+  await p3.locator('.section-tabs .tab.add').click()
+  await p3.locator('.context-item', { hasText: /^New section…$/ }).click()
+  await p3.locator('.dialog input').fill('Gamma')
+  await p3.locator('.dialog button[type=submit]').click()
+  await p3.waitForFunction(() => document.querySelector('.section-tabs .tab.on')?.textContent === 'Gamma')
+  await p3.locator('.empty-canvas button', { hasText: 'Add a page to Gamma' }).click()
+  const naming = p3.locator('.page-list .page-row.renaming input')
+  await naming.waitFor()
+  await naming.fill('Gamma page')
+  await naming.press('Enter')
+  await shows(p3, 'Gamma', 'Gamma page', 'a page in the new section')
+  await tab(p3, 'Alpha renamed').click()
+  await shows(p3, 'Alpha renamed', 'Alpha one', 'the first section')
+  await row(p3, 'Alpha third').click()
+  await shows(p3, 'Alpha renamed', 'Alpha third', 'another page of the first section')
+  const gamma = await idOf('Gamma')
+  const kept5 = await kept(root, (m) => m?.[ids.alpha] === alpha3.doc.id)
+  assert(kept5?.[ids.alpha] === alpha3.doc.id && !!kept5[gamma], `the new section is kept beside the others (${JSON.stringify(kept5)})`)
+  await tab(p3, 'Gamma').click()
+  await shows(p3, 'Gamma', 'Gamma page', 'the new section again')
+  step('a section made since the notebook opened is remembered like the others')
+  await third.app.close()
 }
 
 main().catch(async (err) => {

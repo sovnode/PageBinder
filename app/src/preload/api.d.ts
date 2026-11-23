@@ -117,6 +117,13 @@ export interface PageBinderApi {
     recent(): Promise<RecentNotebook[]>
     /** The page last opened in the open notebook, if it was remembered. */
     lastPage(): Promise<string | null>
+    /**
+     * The page last opened in each section of the open notebook on this computer: page ID by section
+     * path. Empty for a notebook not in the Recent list (the Templates notebook).
+     */
+    lastPages(): Promise<Record<string, string>>
+    /** Remember that a page was opened, for its section (in the background; never fails). */
+    rememberSectionPage(pageRel: string, pageId: string): Promise<void>
     /** Size, file counts, large attachments, and the last edit of the open notebook. */
     properties(): Promise<NotebookProperties>
     startupRoot(): Promise<string | null>

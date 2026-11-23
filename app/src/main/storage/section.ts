@@ -3,7 +3,7 @@
  */
 import { promises as fs } from 'node:fs'
 import { join, dirname, basename } from 'node:path'
-import { renameDurable } from './atomic'
+import { exists, renameDurable } from './atomic'
 import {
   FORMAT_VERSION,
   SECTION_COLORS,
@@ -13,8 +13,8 @@ import {
 } from '../../shared/types'
 import { newId, now } from './ids'
 import { sanitizeName, uniqueName } from './names'
-import { readJson, writeJson } from './notebook'
-import { GROUP_META, NOTEBOOK_META, SECTION_META, resolveInside, toRel } from './paths'
+import { mapLimit, readJson, writeJson, SCAN_CONCURRENCY } from './notebook'
+import { GROUP_META, NOTEBOOK_META, PAGE_SUFFIX, SECTION_META, TEMPLATES_DIR, isHiddenEntry, resolveInside, toRel } from './paths'
 
 async function containerMetaPath(root: string, containerRel: string): Promise<string> {
   if (containerRel === '' || containerRel === '.') return join(root, NOTEBOOK_META)
@@ -143,4 +143,43 @@ export async function setPageOrder(root: string, sectionRel: string, pageOrder: 
   const meta = await readJson<SectionMeta>(path)
   if (!meta) return
   await writeJson(path, { ...meta, pageOrder })
+}
+
+/** A section's permanent ID, from its section.json; null when it cannot be read. */
+export async function sectionIdAt(root: string, sectionRel: string): Promise<string | null> {
+  const meta = await readJson<SectionMeta>(join(resolveInside(root, sectionRel), SECTION_META))
+  return meta && typeof meta.id === 'string' && meta.id ? meta.id : null
+}
+
+/**
+ * Every section's permanent ID (from its section.json) by its path, found as the notebook scan finds
+ * sections but reading no page and writing nothing. `complete` is false when a folder or a metadata
+ * file that is there could not be read, so a section may be missing from `ids`.
+ */
+export async function sectionIdsByRel(root: string): Promise<{ ids: Map<string, string>; complete: boolean }> {
+  const ids = new Map<string, string>()
+  let complete = true
+  const walk = async (rel: string): Promise<void> => {
+    const dir = rel ? resolveInside(root, rel) : root
+    let entries
+    try {
+      entries = await fs.readdir(dir, { withFileTypes: true })
+    } catch {
+      complete = false
+      return
+    }
+    // As in the scan: no hidden folders, no pages, and not the old template folder of earlier versions.
+    const folders = entries.filter((e) => e.isDirectory() && !isHiddenEntry(e.name) && !e.name.endsWith(PAGE_SUFFIX) && !(rel === '' && e.name === TEMPLATES_DIR))
+    await mapLimit(folders, SCAN_CONCURRENCY, async (e) => {
+      const childRel = rel ? `${rel}/${e.name}` : e.name
+      const child = join(dir, e.name)
+      const [section, group] = await Promise.all([readJson<SectionMeta>(join(child, SECTION_META)), readJson<GroupMeta>(join(child, GROUP_META))])
+      if (group) await walk(childRel)
+      else if (section) {
+        if (typeof section.id === 'string' && section.id) ids.set(childRel, section.id)
+      } else if ((await exists(join(child, SECTION_META))) || (await exists(join(child, GROUP_META)))) complete = false
+    })
+  }
+  await walk('')
+  return { ids, complete }
 }
