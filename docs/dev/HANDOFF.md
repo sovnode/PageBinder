@@ -17,6 +17,26 @@ Entry format:
 
 ---
 
+## 2026-11-23 · platform (Windows 11, x64) · fix/windows-view-and-links
+**Changed:** 1.2.6 work asked for by the user on this Windows machine and tested by them by hand in `npm run dev` (`6a3cb0d..` this commit, 17 commits on top of `main` at `6a3cb0d`, which has not moved since). Shared code changed in described steps; details are in `DEVELOPMENT_PLAN.md`, Version 1.2.6:
+- **Links.** Web addresses typed or pasted stay plain text, and text typed after a link stays outside it (link options in `shared/render/extensions.ts`; the mark itself is unchanged). As in Office: Insert > Link… and Add link… on the right-click menu (Ctrl+K / Cmd+K) with Text to show and Address; with nothing highlighted, the word at the caret or the word right-clicked; Edit link…; Ctrl+click (Cmd+click) opens through `link:open` in the main process, which allows only http, https, and mailto (`main/links.ts`); a hand pointer while the key is held and a hover tip; Open link, Copy link, and Remove link on the menu. New links save exactly as 1.2.5 links do. New test hook `PAGEBINDER_TEST_OPENED_LINKS`.
+- **Full screen on Windows and Linux:** an exit bar at the top edge (`FullScreenBar.tsx`); macOS unchanged.
+- **The page is centred** in the window; View > Align Page Left puts it back. View settings are kept per computer in `view-settings.json` (`main/viewSettings.ts`).
+- **View > Show Groups in Page List** (`PageTree.tsx`, `shared/pageTree.ts`), with groundwork that the usual page list also uses: `goToPage`, page operations per section, and renaming or moving a section or group keeps the open page (`shared/treePaths.ts`; `moveContainerFolder` and `livePage` waiting for a move in `ipc.ts`).
+- **A section opens on the page last opened in it,** per computer: `lastPages` (permanent section ID to page ID) in `recent-notebooks.json` (`recent.ts`, `shared/lastPages.ts`); the first page when that page is gone.
+- Tests: new suite `scripts/e2e-view.ts` in the `npm run e2e` chain; phase 3 step 9b for links; the second-display window size fix (`9627556`).
+
+**Found:**
+- Chromium in Electron 44 follows no link in editable text on any click, and ProseMirror selects the clicked node on Ctrl+click, so the editor's own handler cancels the press (`PLATFORM_NOTES.md`).
+- The tree the window gets from the index uses each section's path as its `id` (`search/tree.ts`); only a folder scan has the permanent ID, so the main process reads section IDs from `section.json` for the last-page map.
+- `scripts/lock-check.ts` leaves one `out-e2e` window open on Windows after every full run, because its "hard stop" signal does not end the app (`PLATFORM_NOTES.md`). Not fixed.
+
+**Checked:** On this machine, on `b57dc2f`: type check clean; 182 unit tests; the full `npm run e2e` (13 suites) passed; `npm run dist:win` and `scripts/check-package.ts` passed. Each round had separate review passes, and every confirmed finding was fixed with a check shown to fail without the fix. The user tried every feature by hand in the running app on Windows. Nothing was run on macOS.
+
+**Next platform must check:** Lead Mac: `/sync`, then type check, `npm test`, and the full `npm run e2e`, watching phase 3 (links with Cmd+click, the "Cmd+click to open" tip), spelling, and `e2e-view.ts`. By hand: Cmd+K on highlighted text and inside a word, Cmd+click a link (the browser opens once, the caret stays), the hover tip, View > Align Page Left, View > Show Groups in Page List, a section reopening on its last page after a restart, and full screen unchanged on macOS. GitHub's platforms run on this push covers both systems.
+
+**Open:** Waiting to merge into `main` (needs the user's go-ahead). The lock-check leak above. A possible follow-up the user has not decided: a group's tab reopening the section last used in it. `origin/fix/windows-defender-asr` still holds two notes-only commits that are not in `main`.
+
 ## 2026-11-07 · lead (macOS, Apple silicon) · main
 **Changed:** 1.2.5 was built, tested by the user, and published from `58077d3` as the Latest full release (`797dd43..58077d3`, then this commit). At the user's choice, confirmed when asked, v1.2.4 is now a draft, so v1.2.5 is the only public release. Development moved to 1.2.6.
 - **Tabs in alphabetical order** (the user's request): sections and section groups form one A to Z list at every level, in every notebook, with no setting to go back. Pages keep their own order. The folder scan, the index (`INDEX_VERSION` 6), exports, and template lists all sort with `app/src/main/storage/arrange.ts`. `order` and `pageOrder` are still written as before, so 1.2.4 shows what it always did.
@@ -230,10 +250,3 @@ If suggestions appear by hand, find a way for the automated run to see them too 
 **Checked:** Type check; 93 unit tests; every end-to-end suite on this Mac.
 **Next platform must check:** Windows (the user continues there on a `fix/windows-…` branch): the user suspects problems with cut, paste, and undo when moving pictures in and out of text boxes; also try Export Pages > Web page on Windows, unzip the result, and open the HTML (pictures shown, attachment cards open their files). When the Windows work is merged, the v1.1.3 draft is rebuilt from the new commit by moving the v1.1.3 tag (a draft only; ask the user before moving or deleting any tag).
 **Open:** v1.1.3 is a draft; not to be published until the user says so.
-
-## 2026-09-30 · lead (macOS, Apple silicon) · main
-**Changed:** Version 1.1.2, published as a pre-release: Outlook email bodies stored only as HTML or compressed RTF are searchable (index version 5, so every notebook re-indexes once); new pages start with a title block (name in bold 20 px, creation date and time); format painter; the last notebook and page reopen at start (remembered in the app's settings); small remove button on recent notebooks; narrow margins for new notebooks only; the page.html backup and Page History show the whole canvas while printing and Print Preview use the sheets; cut and paste moves pictures between the page and text boxes, and page objects can be cut; File > Notebook Properties (last edit with the account name, now recorded as `modifiedBy` on each save; size and files; history; large attachments); Verify Notebook explains its checks, buttons, and findings.
-**Found:** Opening a page must not wait on the settings write (it made a quick undo and redo race), but quitting must: on Windows CI a quit right after opening a page lost the remembered page, so `before-quit` now waits for pending writes (`recentWritesPending` in `recent.ts`); the platforms test now expects the last notebook to reopen at start; page picture objects are not listed in `manifest.images` (existing quirk, worked around when pasting into a box); a test's Cmd+V does not trigger the Edit menu's paste, so phase 8 dispatches the paste event itself.
-**Checked:** Type check; 92 unit tests; every end-to-end suite on this Mac. The user tried each feature in the running app.
-**Next platform must check:** Windows: install PageBinder-Setup-1.1.2.exe; drag an Outlook email onto a page and search for a word from its body (the HTML/RTF fix has only unit tests); check Notebook Properties shows the Windows account name; open a page.html backup in a browser (whole canvas) and print it (sheets only); cut a picture on the page and paste it into a text box.
-**Open:** Nothing.
