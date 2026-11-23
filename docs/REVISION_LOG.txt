@@ -11,9 +11,22 @@ Version 1.2.6 - in development (not yet released)
 -------------------------------------------------
 
 - Web addresses you type or paste stay plain text. PageBinder no longer
-  turns them into links, and text typed straight after a link is no longer
-  part of it. Links already in your pages, and links in pasted email or web
-  content, are kept and print as before.
+  turns them into links by itself, and text typed straight after a link is
+  no longer part of it. Links already in your pages, and links in pasted
+  email or web content, are kept and print as before.
+- Links work as in Microsoft Office. Highlight some text, or click where
+  the link should go, then choose Insert > Link (Ctrl+K, or Cmd+K on
+  macOS), or right-click and choose Add link. Type the address and, if you
+  like, the text to show. To change a link, press Ctrl+K with the cursor
+  in it, or right-click it and choose Edit link.
+- Ctrl+click a link (Cmd+click on macOS) to open it in your web browser or
+  email program. A plain click still just places the cursor. Rest the
+  pointer on a link to see where it goes. Right-click a link for Open
+  link, Edit link, Copy link, and Remove link.
+- A link can go to a web page or an email address. As the address,
+  www.example.com is enough, and name@example.com makes an email link. A
+  link to anything else, for example in text pasted from elsewhere, is
+  kept and prints, but PageBinder does not open it.
 - Right-click a link, or highlighted text that includes one, and choose
   Remove link. The link is taken off and the text stays.
 - Windows: in full screen, rest the pointer at the very top of the screen
@@ -31,6 +44,10 @@ Version 1.2.6 - in development (not yet released)
   Click a page to open it wherever it is; the tabs follow it. PageBinder
   remembers which groups are open, for each notebook, on this computer.
   It is off until you turn it on.
+- Opening a section shows the page you last opened in it, instead of its
+  first page. A section you have not opened yet, or whose page has since
+  been moved or deleted, opens on its first page as before. This is
+  remembered on this computer, not in the notebook.
 - Renaming or moving the open section keeps its page open, and renaming
   another section leaves you on the page you were on.
 - Undo that goes back to a change on a page in another section now moves

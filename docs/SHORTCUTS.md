@@ -14,6 +14,8 @@
 | Insert picture / file | Cmd+Shift+I / Cmd+Shift+A | Ctrl+Shift+I / Ctrl+Shift+A |
 | Insert table | Cmd+Shift+T | Ctrl+Shift+T |
 | Insert text box | Cmd+Shift+X | Ctrl+Shift+X |
+| Add a link to the highlighted text or at the cursor; with the cursor in a link, edit it | Cmd+K | Ctrl+K |
+| Open a link in the web browser or email program | Cmd+click the link | Ctrl+click the link |
 | Copy / paste selected objects | Cmd+C / Cmd+V | Ctrl+C / Ctrl+V |
 | Tab stop in text; indent in lists; next cell in tables | Tab (Shift+Tab reverses) | same |
 | Page setup | Cmd+Shift+P | Ctrl+Shift+P |
