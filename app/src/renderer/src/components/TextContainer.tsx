@@ -353,8 +353,9 @@ export function TextContainer({
     const selected = editor && inHighlight ? linksInSelection(editor) : []
     const links = selected.length ? selected : pointed ? [pointed] : []
     // One link: the menu is about it (Open, Edit, Copy, Remove). No link: Add link… links the
-    // highlighted text when the press is inside it, or else puts a link where the box was pressed, as
-    // a word processor moves the caret there. Both are taken now, before the menu takes the keyboard.
+    // highlighted text when the press is inside it, or else the word right-clicked, or else puts a
+    // link where the box was pressed, as a word processor moves the caret there. Both are taken now,
+    // before the menu takes the keyboard.
     let link: LinkInfo | undefined
     let linkTarget: LinkTarget | undefined
     if (editor && links.length === 1) {
@@ -362,7 +363,7 @@ export function TextContainer({
       linkTarget = editLinkTarget(editor, link)
     } else if (editor && !links.length) {
       const pos = inHighlight ? null : editor.view.posAtCoords({ left: x, top: y })
-      linkTarget = addLinkTarget(editor, pos ? [{ from: pos.pos, to: pos.pos }] : highlightedRanges(editor))
+      linkTarget = pos ? addLinkTarget(editor, [{ from: pos.pos, to: pos.pos }], { x, y }) : addLinkTarget(editor, highlightedRanges(editor))
     }
     onContextMenu(obj.id, x, y, inTable && editor ? editor : null, editor ?? null, {
       at,

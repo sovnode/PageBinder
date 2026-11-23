@@ -16,9 +16,11 @@ Version 1.2.6 - in development (not yet released)
   email or web content, are kept and print as before.
 - Links work as in Microsoft Office. Highlight some text, or click where
   the link should go, then choose Insert > Link (Ctrl+K, or Cmd+K on
-  macOS), or right-click and choose Add link. Type the address and, if you
-  like, the text to show. To change a link, press Ctrl+K with the cursor
-  in it, or right-click it and choose Edit link.
+  macOS), or right-click and choose Add link. With nothing highlighted, the
+  word the cursor is in, or the word you right-click, becomes the link.
+  Type the address and, if you like, the text to show. To change a link,
+  press Ctrl+K with the cursor in it, or right-click it and choose Edit
+  link.
 - Ctrl+click a link (Cmd+click on macOS) to open it in your web browser or
   email program. A plain click still just places the cursor. Rest the
   pointer on a link to see where it goes. Right-click a link for Open

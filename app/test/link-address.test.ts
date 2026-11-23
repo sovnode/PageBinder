@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ADDRESS_MESSAGES, canOpenAddress, isOpenClick, linkTipHint, normaliseAddress, openableAddress, openKeyHeld } from '../src/shared/linkAddress'
+import { ADDRESS_MESSAGES, canOpenAddress, isOpenClick, linkTipHint, normaliseAddress, openableAddress, openKeyHeld, wordBounds } from '../src/shared/linkAddress'
 
 const accepted = (input: string): string => {
   const r = normaliseAddress(input)
@@ -124,5 +124,41 @@ describe('Ctrl+click, as in Microsoft Office', () => {
     expect(linkTipHint('https://example.com', false)).toBe('Ctrl+click to open')
     expect(linkTipHint('mailto:a@b.cc', true)).toBe('Cmd+click to open')
     expect(linkTipHint('ftp://example.com/f', false)).toBe('This link cannot be opened from PageBinder.')
+  })
+})
+
+describe('the word Add link takes when nothing is highlighted, as Word does', () => {
+  const word = (text: string, offset: number): string | null => {
+    const w = wordBounds(text, offset)
+    return w ? text.slice(w.start, w.end) : null
+  }
+  it('takes the whole word around the caret', () => {
+    expect(word('Plain words only.', 2)).toBe('Plain')
+    expect(word('Plain words only.', 8)).toBe('words')
+    expect(wordBounds('Plain words only.', 8)).toEqual({ start: 6, end: 11 })
+  })
+  it('takes a word the caret touches at its start or end', () => {
+    expect(word('Plain words only.', 0)).toBe('Plain')
+    expect(word('Plain words only.', 5)).toBe('Plain')
+    expect(word('Plain words only.', 16)).toBe('only')
+  })
+  it('takes nothing in spaces or punctuation', () => {
+    expect(word('Plain  words', 6)).toBeNull()
+    expect(word('Caret goes here: ', 17)).toBeNull()
+    expect(word('', 0)).toBeNull()
+    expect(word('a', 5)).toBeNull()
+  })
+  it('keeps letters with accents, numbers, and apostrophes inside a word', () => {
+    expect(word('Visit café 2025 now', 8)).toBe('café')
+    expect(word('Visit café 2025 now', 13)).toBe('2025')
+    expect(word("don't stop", 2)).toBe("don't")
+    expect(word('don’t stop', 4)).toBe('don’t')
+    expect(word("the dogs' bowl", 6)).toBe('dogs')
+  })
+  it('stops at characters that stand for something else in the text', () => {
+    expect(wordBounds('foo￼bar', 2)).toEqual({ start: 0, end: 3 })
+    expect(word('foo￼bar', 3)).toBe('foo')
+    expect(wordBounds('foo￼bar', 5)).toEqual({ start: 4, end: 7 })
+    expect(word('￼￼', 1)).toBeNull()
   })
 })

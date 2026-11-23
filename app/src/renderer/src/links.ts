@@ -11,6 +11,7 @@ import { closeHistory } from '@tiptap/pm/history'
 import { Selection, TextSelection, type EditorState, type Transaction } from '@tiptap/pm/state'
 import type { Mark, Node as PMNode } from '@tiptap/pm/model'
 import type { EditorView } from '@tiptap/pm/view'
+import { wordBounds } from '@shared/linkAddress'
 import { domSelectionRange } from './formatPainter'
 
 /** A whole link, as document positions. */
@@ -209,8 +210,44 @@ export function editLinkTarget(editor: Editor, link: LinkInfo): LinkTarget {
   return { editor, doc, ranges: [{ from: link.from, to: link.to }], link, text, ...(text === null ? { fixedText: shortText(doc.textBetween(link.from, link.to, ' ', ' ')) } : {}) }
 }
 
-/** Add a link to the text in these ranges, or at the caret when they hold no text. */
-export function addLinkTarget(editor: Editor, ranges: LinkRange[]): LinkTarget {
+/**
+ * The word at this position, not counting text that is already a link or anything that is not text
+ * (a picture, a line break): the word Add link takes when nothing is highlighted.
+ */
+function wordAt(doc: PMNode, pos: number): LinkRange | null {
+  const $pos = doc.resolve(pos)
+  const block = $pos.parent
+  if (!block.isTextblock) return null
+  const type = doc.type.schema.marks['link']
+  // One character per position in the paragraph, so offsets in the text are positions in it.
+  let text = ''
+  block.forEach((child) => {
+    text += child.isText && !child.marks.some((m) => m.type === type) ? child.text! : '￼'.repeat(child.nodeSize)
+  })
+  const word = wordBounds(text, pos - $pos.start())
+  return word ? { from: $pos.start() + word.start, to: $pos.start() + word.end } : null
+}
+
+/** Whether a point on screen is on the text between two positions (the glyphs drawn, not the space beside them). */
+function pointOnText(view: EditorView, { from, to }: LinkRange, x: number, y: number): boolean {
+  try {
+    const start = view.domAtPos(from)
+    const end = view.domAtPos(to)
+    const range = document.createRange()
+    range.setStart(start.node, start.offset)
+    range.setEnd(end.node, end.offset)
+    return Array.from(range.getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Add a link to the text in these ranges, or at the caret when they hold no text. With nothing
+ * highlighted, a caret inside a word, or a right-click on one (`point`), takes that whole word as
+ * Word does, so the address never goes in the middle of a word.
+ */
+export function addLinkTarget(editor: Editor, ranges: LinkRange[], point?: { x: number; y: number }): LinkTarget {
   const doc = editor.state.doc
   // In the order of the text (highlighted cells list the cell the highlight ended in first).
   const withText = ranges.filter((r) => r.from < r.to && hasText(doc, r)).sort((a, b) => a.from - b.from)
@@ -219,6 +256,12 @@ export function addLinkTarget(editor: Editor, ranges: LinkRange[]): LinkTarget {
     const end = ranges.length ? Math.max(...ranges.map((r) => r.to)) : editor.state.selection.to
     const $end = doc.resolve(Math.min(end, doc.content.size))
     const at = $end.parent.inlineContent ? $end.pos : Selection.near($end, -1).from
+    // The word at the caret: the caret inside it (not just at one end, where a new link may follow
+    // the word), or the right-click on its letters.
+    const word = !ranges.some((r) => r.from < r.to) ? wordAt(doc, at) : null
+    if (word && (point ? pointOnText(editor.view, word, point.x, point.y) : word.from < at && at < word.to)) {
+      return { editor, doc, ranges: [word], text: doc.textBetween(word.from, word.to) }
+    }
     return { editor, doc, ranges: [{ from: at, to: at }], text: '' }
   }
   const text = withText.length === 1 ? plainText(doc, withText[0]!) : null

@@ -94,3 +94,27 @@ export function openableAddress(href: unknown): string | null {
     return null
   }
 }
+
+const WORD_CHAR = /[\p{L}\p{M}\p{N}_]/u
+const APOSTROPHE = /['’]/u
+
+/**
+ * The word in this text that touches this offset (a word character just before or just after it),
+ * as start and end offsets, or null. An apostrophe between letters belongs to the word ("don't").
+ * Add link with nothing highlighted links the word at the caret, as Word does, rather than putting
+ * the address in the middle of it.
+ */
+export function wordBounds(text: string, offset: number): { start: number; end: number } | null {
+  const isWord = (i: number): boolean => {
+    const c = text[i]
+    if (c === undefined) return false
+    if (WORD_CHAR.test(c)) return true
+    return APOSTROPHE.test(c) && WORD_CHAR.test(text[i - 1] ?? '') && WORD_CHAR.test(text[i + 1] ?? '')
+  }
+  if (offset < 0 || offset > text.length || (!isWord(offset - 1) && !isWord(offset))) return null
+  let start = offset
+  while (start > 0 && isWord(start - 1)) start -= 1
+  let end = offset
+  while (end < text.length && isWord(end)) end += 1
+  return { start, end }
+}
