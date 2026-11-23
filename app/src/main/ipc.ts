@@ -376,7 +376,14 @@ export function registerIpc(): void {
   ipcMain.handle('notebook:lastPages', async () => {
     const root = currentRoot
     if (!root) return {}
-    const [stored, found] = await Promise.all([lastPagesOf(root), sectionIdsByRel(root)])
+    // Nothing kept (a notebook opened for the first time, or one not in the list): no look through
+    // its folders, and the window opens its sections at once.
+    const stored = await lastPagesOf(root)
+    if (!Object.keys(stored).length || currentRoot !== root) {
+      if (liveSections?.root === root) liveSections = undefined
+      return {}
+    }
+    const found = await sectionIdsByRel(root)
     if (currentRoot !== root) return {}
     // Sections no longer in the notebook are forgotten, but only after a full look at its folders.
     liveSections = found.complete ? { root, ids: new Set(found.ids.values()) } : undefined

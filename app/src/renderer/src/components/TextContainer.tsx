@@ -243,6 +243,9 @@ export function TextContainer({
     }
     const key = (e: KeyboardEvent): void => {
       if (!selectedPicture) return
+      // Keys typed in a field (the link dialog Ctrl+K opens, say) or in another text box are theirs.
+      const target = e.target as HTMLElement | null
+      if (target && (target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.tagName === 'SELECT' || (target.isContentEditable && !rootRef.current?.contains(target)))) return
       // Cmd/Ctrl+C or X: copy or cut the selected picture, to paste onto the page or into a box.
       if ((e.metaKey || e.ctrlKey) && (e.key.toLowerCase() === 'c' || e.key.toLowerCase() === 'x')) {
         e.preventDefault()
@@ -334,10 +337,12 @@ export function TextContainer({
       onContextMenu(obj.id, x, y, null, editor)
       return
     }
-    // Menus that insert text need the editor focused where the user clicked.
+    // Menus that insert text need the editor focused where the user clicked. A press outside the
+    // highlight moves the caret there, as in a word processor (and as in a table cell above), so no
+    // highlight is left showing that the menu does not act on.
     if (!inTable && editor) {
       const pos = editor.view.posAtCoords({ left: x, top: y })
-      if (pos && !editor.isFocused) editor.chain().focus().setTextSelection(pos.pos).run()
+      if (pos && (!editor.isFocused || !inHighlight)) editor.chain().focus().setTextSelection(pos.pos).run()
     }
     // Where the click landed in the text area, for Insert picture.
     const area = editor ? (editor.view.dom as HTMLElement).getBoundingClientRect() : null

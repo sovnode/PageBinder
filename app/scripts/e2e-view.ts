@@ -1097,6 +1097,23 @@ async function lastPageInSection(base: string, userData: string): Promise<void> 
   await tab(p3, 'Gamma').click()
   await shows(p3, 'Gamma', 'Gamma page', 'the new section again')
   step('a section made since the notebook opened is remembered like the others')
+
+  // Opening a section can wait a moment for what this computer remembers, straight after a notebook
+  // opens (here held back for 4 s). Another section opened meanwhile stays open: the first one's
+  // page does not replace it when the wait ends. The Templates notebook has not been opened in this
+  // run, so its first section, with two pages, waits.
+  await third.app.evaluate(({ ipcMain }) => {
+    ipcMain.removeHandler('notebook:lastPages')
+    ipcMain.handle('notebook:lastPages', () => new Promise((done) => setTimeout(() => done({}), 4000)))
+  })
+  await startScreen(p3)
+  await p3.locator('.recent-list button', { hasText: 'Templates' }).first().click()
+  await p3.waitForSelector('.notebook-button.templates')
+  await tab(p3, 'Letters').click()
+  await shows(p3, 'Letters', 'Letter one', 'a section opened while the first was waiting')
+  await p3.waitForTimeout(2500)
+  await shows(p3, 'Letters', 'Letter one', 'that section, once the wait is over')
+  step('a section opened while another waits for what is remembered stays open')
   await third.app.close()
 }
 

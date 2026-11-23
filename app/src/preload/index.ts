@@ -33,8 +33,10 @@ const api = {
   notebook: {
     recent: () => invoke('notebook:recent'),
     lastPage: () => invoke('notebook:lastPage'),
-    lastPages: () => invoke('notebook:lastPages'),
-    // Not through invoke(): nothing waits for it, so it never shows the busy cursor.
+    // Not through invoke(): only opening a section waits for it, a moment at most, so it never shows
+    // the busy cursor.
+    lastPages: () => rawInvoke('notebook:lastPages'),
+    // Not through invoke() either: nothing waits for it.
     rememberSectionPage: (pageRel: string, pageId: string) => rawInvoke('notebook:rememberSectionPage', pageRel, pageId).catch(() => undefined),
     properties: () => invoke('notebook:properties'),
     startupRoot: () => invoke('notebook:startupRoot'),

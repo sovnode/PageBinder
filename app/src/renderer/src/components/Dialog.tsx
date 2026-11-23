@@ -139,7 +139,14 @@ function LinkDialog({ spec, onClose }: { spec: LinkDialogSpec; onClose: () => vo
   }
 
   return (
-    <div className="dialog-backdrop" onMouseDown={cancel}>
+    <div
+      className="dialog-backdrop"
+      onMouseDown={(e) => {
+        // The browser would take the keyboard from the text box the cancel has just given it back to.
+        e.preventDefault()
+        cancel()
+      }}
+    >
       <form className="dialog link-dialog" onMouseDown={(e) => e.stopPropagation()} onSubmit={submit}>
         <h2>{spec.title}</h2>
         <label>

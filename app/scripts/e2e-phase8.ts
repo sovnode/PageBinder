@@ -614,6 +614,25 @@ async function main(): Promise<void> {
   assert(!!dropped && Math.abs(dropped.x - 200) <= 2 && (await imagesOnPage()) === pageImagesBefore && !JSON.stringify(viaDrop).includes('textImage'), `a picture dropped on a text box is anchored where it was dropped (${JSON.stringify(viaDrop.pictures)})`)
   step('Insert > Picture in a text box and pictures dropped on a text box go into the box')
 
+  // A picture selected in a text box being typed in, then Insert > Link… (Ctrl+K): the keys typed in
+  // the link dialog stay there. Backspace corrects the text and leaves the picture alone.
+  await para.click({ position: { x: 40, y: 8 } })
+  await page.waitForFunction(() => document.activeElement?.closest('.text-container .tiptap') !== null)
+  await page.locator('.anchored-picture-frame').first().click()
+  await app.evaluate(({ Menu }) => Menu.getApplicationMenu()!.getMenuItemById('insertLink')!.click())
+  const linkDialog = page.locator('.dialog.link-dialog')
+  await linkDialog.waitFor()
+  await page.keyboard.type('abc')
+  await page.keyboard.press('Backspace')
+  const typedInDialog = await linkDialog.locator('input[name="text"]').inputValue()
+  const framesWithDialog = await page.locator('.anchored-picture-frame').count()
+  await page.keyboard.press('Escape')
+  await linkDialog.waitFor({ state: 'detached' })
+  await para.click({ position: { x: 40, y: 8 } })
+  await save(page)
+  assert(typedInDialog === 'ab' && framesWithDialog === 2 && ((await boxOf(dRel))!.pictures ?? []).length === 2, `keys typed in the link dialog stay there while a picture in the box is selected (text "${typedInDialog}", ${framesWithDialog} pictures)`)
+  step('with a picture in a text box selected, keys typed in the link dialog stay in the dialog')
+
   // 13. A new page starts with a title block: its name in bold at 20 px and the creation date and
   //     time below, and nothing else. The first name given goes into the
   //     title; a later rename leaves it alone.

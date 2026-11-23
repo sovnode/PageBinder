@@ -416,8 +416,16 @@ export function App(): JSX.Element {
 
   /* ---------- navigation ---------- */
 
+  /**
+   * Counts every page opened, section opened, and notebook opened or closed. A section that waits a
+   * moment before opening its page (see selectSection) opens nothing if anything else was opened
+   * meanwhile.
+   */
+  const navigations = useRef(0)
+
   const openPage = useCallback(
     async (rel: string | null): Promise<void> => {
+      navigations.current += 1
       await savePage()
       clearTimers()
       if (!rel) {
@@ -459,12 +467,18 @@ export function App(): JSX.Element {
   /** Open a section on the page last opened in it, while that page is still there; else its first page. */
   const selectSection = useCallback(
     async (t: NotebookTree, rel: string | null): Promise<void> => {
+      const opening = (navigations.current += 1)
       setSearch(null)
       setSectionRel(rel)
       const section = findSection(t, rel)
       // Straight after a notebook opens, what this computer remembers may still be on its way (it is
-      // waited for a moment at most: a slow disk never holds up opening the section).
-      if (section && section.pages.length > 1) await Promise.race([lastPagesReady.current, new Promise<void>((r) => window.setTimeout(r, 1500))])
+      // waited for a moment at most: a slow disk never holds up opening the section). A section
+      // already opened in this session needs none of it. A page, section, or notebook opened during
+      // the wait stays: this section then opens nothing.
+      if (section && section.pages.length > 1 && !(rel && lastPages.current.has(rel))) {
+        await Promise.race([lastPagesReady.current, new Promise<void>((r) => window.setTimeout(r, 1500))])
+        if (navigations.current !== opening) return
+      }
       await openPage(pageToOpen(section?.pages, rel ? lastPages.current.get(rel) : undefined))
     },
     [openPage]
@@ -482,6 +496,7 @@ export function App(): JSX.Element {
     async (t: NotebookTree): Promise<void> => {
       // The last notebook's page and place go with it. Drawn with this notebook's tree, its paths
       // would name sections and pages here (the page list with groups would open them).
+      navigations.current += 1
       clearTimers()
       setPage(null)
       setSectionRel(null)
@@ -584,6 +599,7 @@ export function App(): JSX.Element {
   }, [loadNotebook, savePage])
 
   const switchNotebook = useCallback(async (): Promise<void> => {
+    navigations.current += 1
     await savePage()
     setTemplateMode(false)
     templateModeRef.current = false
@@ -1502,7 +1518,11 @@ export function App(): JSX.Element {
       address: target.link?.href ?? '',
       submitLabel: target.link ? 'Save' : 'Add',
       onSubmit: (text, address) => {
-        const checked = normaliseAddress(address)
+        // A link being edited keeps its own address when that is left as it was, whatever it is (a
+        // pasted or older link can go elsewhere than a web page or email address): only a new or
+        // changed address must be one PageBinder opens.
+        const kept = target.link && address.trim() && address.trim() === target.link.href.trim() ? target.link.href : null
+        const checked = kept !== null ? { ok: true as const, href: kept } : normaliseAddress(address)
         if (!checked.ok) return checked.message
         try {
           applyLink(target, text, checked.href, address.trim())

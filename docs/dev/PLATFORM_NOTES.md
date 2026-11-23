@@ -46,6 +46,7 @@ What each platform has taught us, so the next machine does not relearn it. Add t
   - Chromium does not follow a link inside editable text, even on Ctrl+click (noted while building it, in `index.ts`), so the only open is PageBinder's own; the editor's handler cancels the press and the click as well. Anything that does ask for a window still goes through `setWindowOpenHandler`, which routes web addresses to the same `openLink` and denies the window. Phase 3 checks that each Ctrl+click opens exactly once.
   - On macOS Ctrl+click is a right-click, so the key there is Cmd. In tests use Playwright's `ControlOrMeta` modifier.
   - The page's own clipboard (`navigator.clipboard`) needs the window to have focus, so Copy link writes through Electron's `clipboard` in the main process.
+  - A press on a dialog's backdrop that gives the keyboard back to the text box (`view.focus()` in the press handler) must also call `preventDefault`: Chromium's own handling of the press runs after the handler and, finding nothing focusable under it, takes the focus away again (found on Windows by the phase 3 check).
 - **Timing.** Tests must wait for a condition, not for a fixed delay. The crash test and a restored-title check failed on slow machines until they did.
 - **Linux (cloud sessions and CI):** window suites need a display, so run them with `xvfb-run -a npm run e2e`.
 - **Every npm and npx command runs inside `app/`.** The repository root holds only the README, the licence, `CLAUDE.md`, and the `docs/` folder.

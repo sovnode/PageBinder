@@ -88,7 +88,9 @@ async function main(): Promise<void> {
           ]
         }
       },
-      { kind: 'text', id: 'make-t', x: 96, y: 400, width: 480, content: { type: 'doc', content: [{ type: 'table', content: [{ type: 'tableRow', content: [cellOf('Cell text'), cellOf('Other cell')] }] }, { type: 'paragraph' }] } }
+      { kind: 'text', id: 'make-t', x: 96, y: 400, width: 480, content: { type: 'doc', content: [{ type: 'table', content: [{ type: 'tableRow', content: [cellOf('Cell text'), cellOf('Other cell')] }] }, { type: 'paragraph' }] } },
+      // A link pasted from a web page or an email whose address holds a space, as browsers open them.
+      { kind: 'text', id: 'make-m', x: 96, y: 520, width: 480, content: { type: 'doc', content: [para(run('Write to '), run('Order desk', [linked('mailto:orders@example.com?subject=Order enquiry')]), run(' today.'))] } }
     ]
   })
   // Test seam: the addresses PageBinder would open in the browser or mail program, one per line.
@@ -603,21 +605,21 @@ async function main(): Promise<void> {
     for (const w of BrowserWindow.getAllWindows()) w.webContents.on('context-menu', () => (g['__rightClicks'] = ((g['__rightClicks'] as number | undefined) ?? 0) + 1))
   })
   const rightClicks = (): Promise<number> => app.evaluate(() => ((globalThis as Record<string, unknown>)['__rightClicks'] as number | undefined) ?? 0)
-  const menuAt = async (word: string): Promise<string[]> => {
+  const menuAtPoint = async (at: { x: number; y: number }, what: string): Promise<string[]> => {
     const before = await rightClicks()
-    const at = await wordCentre(word)
     await page.mouse.click(at.x, at.y, { button: 'right' })
     await page.waitForSelector('.context-menu')
     if (process.platform === 'win32') {
       const deadline = Date.now() + 5000
       while ((await rightClicks()) === before) {
-        assert(Date.now() < deadline, `the right-click on "${word}" was reported to the main process`)
+        assert(Date.now() < deadline, `the right-click on ${what} was reported to the main process`)
         await page.waitForTimeout(50)
       }
       await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
     }
     return page.locator('.context-menu .context-item').allTextContents()
   }
+  const menuAt = async (word: string): Promise<string[]> => menuAtPoint(await wordCentre(word), `"${word}"`)
   const closeMenu = async (): Promise<void> => {
     await page.keyboard.press('Escape')
     await page.waitForSelector('.context-menu', { state: 'detached' })
@@ -691,7 +693,27 @@ async function main(): Promise<void> {
   await highlight('Before', 'Before Imp')
   items = await menuAt('Plain')
   assert(!items.includes('Remove link'), `a plain word right-clicked outside the highlight offers no Remove link (${items.join(' | ')})`)
+  // The caret moves to the right-click, as in a word processor, so no highlight is left showing that
+  // the menu does not act on (Add link… puts its link where the box was pressed).
+  type Held = { state: { selection: { empty: boolean } } }
+  const highlightGone = (): Promise<{ shown: boolean; held: boolean }> =>
+    page.evaluate(() => ({ shown: window.getSelection()?.isCollapsed ?? false, held: (document.querySelector('.text-container[data-object-id="links-a"] .tiptap') as HTMLElement & { editor: Held }).editor.state.selection.empty }))
+  const gone = await highlightGone()
+  assert(gone.shown && gone.held, `a right-click outside the highlight moves the caret there, and the highlight goes (${JSON.stringify(gone)})`)
   await closeMenu()
+  // A right-click beside highlighted text, past the end of its line, is in the highlight, as in a word
+  // processor: the highlight stays, and Add link… offers that text.
+  await highlight('Plain', 'Plain words only.')
+  const lineEndAt = await wordCentre('only.')
+  items = await menuAtPoint({ x: lineEndAt.x + 90, y: lineEndAt.y }, 'the space after "only."')
+  assert(items.includes('Add link…') && !(await highlightGone()).shown, `a right-click past the end of a highlighted line keeps the highlight (${items.join(' | ')})`)
+  await page.locator('.context-menu .context-item', { hasText: /^Add link…$/ }).click()
+  const besideDialog = page.locator('.dialog.link-dialog')
+  await besideDialog.waitFor()
+  const besideText = await besideDialog.locator('input[name="text"]').inputValue()
+  await page.keyboard.press('Escape')
+  await besideDialog.waitFor({ state: 'detached' })
+  assert(besideText === 'Plain words only.', `Add link… there offers the highlighted text (${besideText})`)
   // The text can change while the menu is open (typing still reaches the text box). Remove link then
   // leaves a link that has moved alone, rather than unlinking part of it and what took its place.
   type Commands = { commands: { insertContentAt: (at: number, text: string) => boolean; deleteRange: (range: { from: number; to: number }) => boolean } }
@@ -872,6 +894,13 @@ async function main(): Promise<void> {
   await page.keyboard.type('!')
   await page.waitForTimeout(100)
   assert((await paraText(2)) === 'Caret goes here: www.example.org!' && (await boxLinks(maker)).includes('[www.example.org](https://www.example.org)'), `the address goes in as the link's text, and typing after it is plain (${await paraText(2)}; ${(await boxLinks(maker)).join(' ')})`)
+  // What is typed straight after the link is an undo step of its own: one Ctrl+Z takes out the typing
+  // and leaves the link, as in Office.
+  await page.keyboard.press(`${mod}+z`)
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} p`)[2]?.textContent !== 'Caret goes here: www.example.org!', maker)
+  assert((await paraText(2)) === 'Caret goes here: www.example.org' && (await boxLinks(maker)).includes('[www.example.org](https://www.example.org)'), `one Ctrl+Z takes out only what was typed after the new link (${await paraText(2)})`)
+  await page.keyboard.press(`${mod}+Shift+z`)
+  await page.waitForFunction((sel) => document.querySelectorAll(`${sel} p`)[2]?.textContent === 'Caret goes here: www.example.org!', maker)
   // With Text to show, and a plain email address: the words go in as a link to mailto:. One Ctrl+Z takes them out.
   await page.keyboard.type(' and ')
   await page.waitForTimeout(100)
@@ -901,6 +930,13 @@ async function main(): Promise<void> {
   await page.keyboard.press('Escape')
   await linkDialog.waitFor({ state: 'detached' })
   assert((await boxLinks(maker)).join(' ') === linksBefore.join(' ') && (await focusedBox()) === 'make-a', 'Escape changes nothing and returns to the text box')
+  // So does a click outside the dialog.
+  await insertLink()
+  await linkDialog.waitFor()
+  await page.mouse.click(12, 12)
+  await linkDialog.waitFor({ state: 'detached' })
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))))
+  assert((await boxLinks(maker)).join(' ') === linksBefore.join(' ') && (await focusedBox()) === 'make-a', `a click outside the dialog changes nothing and returns to the text box (keyboard in ${await focusedBox()})`)
   step('Add link at the caret, with and without Text to show; a refused address keeps the dialog open with the reason')
 
   // Ctrl+K (Insert > Link…) with the caret inside a link edits that link.
@@ -973,6 +1009,11 @@ async function main(): Promise<void> {
   await ctrlClick('FTP copy')
   await expectNothingOpened(count, 'Ctrl+click on a link to another kind of address')
   assert((await selection(maker)) === caret, 'and leaves the caret where it was')
+  // A pasted link whose address holds a space opens as a browser opens it, with the space as %20.
+  await ctrlClick('Order desk')
+  await expectOpened(count, 'mailto:orders@example.com?subject=Order%20enquiry', 'Ctrl+click on a link whose address holds a space')
+  assert((await selection(maker)) === caret && (await focusedBox()) === 'make-a', 'and leaves the caret, in the other box, where it was')
+  count = (await opened()).length
   // Not being typed in, the box stays that way.
   await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
   await ctrlClick('New site')
@@ -1008,6 +1049,20 @@ async function main(): Promise<void> {
   await tip.waitFor({ state: 'detached' })
   await page.mouse.move(off.x, off.y)
   step('resting on a link shows its address and how to open it, outside the text')
+
+  // Edit link… on a link to another kind of address (pasted, or kept from an older page): its Text to
+  // show can be changed while its own address stays as it is.
+  items = await menuAt('FTP')
+  await page.locator('.context-menu .context-item', { hasText: /^Edit link…$/ }).click()
+  await linkDialog.waitFor()
+  const ftpAddress = await addressField.inputValue()
+  await textField.fill('FTP file')
+  await addressField.press('Enter')
+  await linkDialog.waitFor({ state: 'detached', timeout: 3000 }).catch(() => undefined)
+  const ftpRefused = await linkDialog.locator('.dialog-message').allTextContents()
+  if (await linkDialog.count()) await page.keyboard.press('Escape')
+  assert(ftpAddress === 'ftp://example.com/file.txt' && !ftpRefused.length && (await paraText(5)) === 'Fetch FTP file there.' && (await boxLinks(maker)).includes('[FTP file](ftp://example.com/file.txt)'), `Edit link… changes the text of a link to another kind of address and keeps the address (${ftpRefused.join(' ')}; ${await paraText(5)})`)
+  step('Edit link… changes the text of a pasted or older link whose address PageBinder does not open')
 
   // A table cell: Add link… on the highlighted text in a cell, then Ctrl+click opens it. Highlighted
   // cells take the address on all their text, with no Text to show.
@@ -1061,7 +1116,7 @@ async function main(): Promise<void> {
   const made = await savedMarks(makerPage.relPath)
   assert(
     made.map((m) => `[${m.text}](${String(m.attrs['href'])})`).join(' ') ===
-      '[bold words](https://example.com/bold) [www.example.org](https://www.example.org) [the guide](mailto:help@example.com) [New site](https://www.example.net) [Alpha](https://example.com/alpha) [Beta](https://example.com/beta) [FTP copy](ftp://example.com/file.txt) [Cell text](https://example.com/both) [Other cell](https://example.com/both)',
+      '[bold words](https://example.com/bold) [www.example.org](https://www.example.org) [the guide](mailto:help@example.com) [New site](https://www.example.net) [Alpha](https://example.com/alpha) [Beta](https://example.com/beta) [FTP file](ftp://example.com/file.txt) [Cell text](https://example.com/both) [Other cell](https://example.com/both) [Order desk](mailto:orders@example.com?subject=Order enquiry)',
     `the saved links (${made.map((m) => `[${m.text}](${String(m.attrs['href'])})`).join(' ')})`
   )
   const shape = (attrs: Record<string, unknown>): string => JSON.stringify({ ...attrs, href: '' })

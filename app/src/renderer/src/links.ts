@@ -60,15 +60,20 @@ export function linkAt(editor: Editor, target: Element): LinkRange | null {
 /**
  * Whether a right-button press lands inside the highlighted text of this text box, or in one of its
  * highlighted table cells. Only then is the menu about the highlight; a press elsewhere is about what
- * is under the pointer, as in a word processor. The browser's highlight is measured, as on Windows
- * spelling.ts does to decide whether to leave it alone (selectWordForReport).
+ * is under the pointer, as in a word processor (the caret moves there). The browser's highlight is
+ * measured, as on Windows spelling.ts does to decide whether to leave it alone (selectWordForReport).
+ * A press beside highlighted text, past the end of a highlighted line, counts as in it too, as in a
+ * word processor: the place in the text it lands on is inside the highlight.
  */
 export function pressInHighlight(editor: Editor, target: Element, x: number, y: number): boolean {
   if ('forEachCell' in editor.state.selection) return !!target.closest('.selectedCell') && editor.view.dom.contains(target)
   if (!editor.isFocused) return false
   const sel = window.getSelection()
   if (!sel || sel.isCollapsed || !sel.rangeCount || !editor.view.dom.contains(sel.anchorNode) || !editor.view.dom.contains(sel.focusNode)) return false
-  return Array.from(sel.getRangeAt(0).getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)
+  if (Array.from(sel.getRangeAt(0).getClientRects()).some((r) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom)) return true
+  const at = editor.view.dom.contains(target) ? editor.view.posAtCoords({ left: x, top: y }) : null
+  const shown = highlightedRanges(editor)[0]
+  return !!at && !!shown && shown.from < at.pos && at.pos <= shown.to
 }
 
 /**
@@ -122,11 +127,20 @@ export function removeLinks(editor: Editor, links: LinkRange[]): void {
     const now = getMarkRange(tr.doc.resolve(from), type)
     if (now && now.from === from && now.to === to) tr.removeMark(from, to, type)
   }
-  // Its own undo step even straight after typing, which would otherwise share one with it.
-  if (tr.docChanged) view.dispatch(closeHistory(tr))
+  if (tr.docChanged) dispatchOwnStep(view, tr)
   // Back into the text at once, so Ctrl+Z straight away reaches this box's undo (the editor's focus
   // command waits for the next frame, and until then Ctrl+Z goes to the page's history).
   view.focus()
+}
+
+/**
+ * A change that is an undo step of its own: not joined to the typing just before it, nor to the
+ * typing straight after it (the editor joins changes made within half a second of each other). A
+ * transaction with no change ends the step, so one Ctrl+Z after typing on undoes only the typing.
+ */
+function dispatchOwnStep(view: EditorView, tr: Transaction): void {
+  view.dispatch(closeHistory(tr))
+  view.dispatch(closeHistory(view.state.tr))
 }
 
 /* ---------- the link dialog: Add link and Edit link ---------- */
@@ -289,8 +303,7 @@ export function applyLink(target: LinkTarget, text: string | null, href: string,
       })
     }
   }
-  // Its own undo step even straight after typing, which would otherwise share one with it.
-  if (tr.docChanged) view.dispatch(closeHistory(tr.scrollIntoView()))
+  if (tr.docChanged) dispatchOwnStep(view, tr.scrollIntoView())
   // Back into the text at once, so typing or Ctrl+Z goes on in this box (see removeLinks).
   view.focus()
   return tr.docChanged

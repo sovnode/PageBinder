@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { ADDRESS_MESSAGES, canOpenAddress, isOpenClick, linkTipHint, normaliseAddress, openKeyHeld } from '../src/shared/linkAddress'
+import { ADDRESS_MESSAGES, canOpenAddress, isOpenClick, linkTipHint, normaliseAddress, openableAddress, openKeyHeld } from '../src/shared/linkAddress'
 
 const accepted = (input: string): string => {
   const r = normaliseAddress(input)
@@ -51,8 +51,18 @@ describe('the address typed in the link dialog', () => {
     for (const message of Object.values(ADDRESS_MESSAGES)) expect(message).not.toMatch(/\n/)
   })
 
+  // Each looks like a web or email address at first sight, but is not one a browser can open.
+  const notOpenable = ['www.a:b', 'example.com:99999', 'www.example.com:65536', '999.1.1.1', '192.168.1.300', 'www.example.com:80x', 'www.javascript:alert(1)', 'www.exa\u0000mple.com', 'example.com/\u0001', 'some\u0007one@example.com']
+
+  it('refuses an address that would make a link PageBinder cannot open', () => {
+    for (const input of notOpenable) expect(refused(input)).toBe(ADDRESS_MESSAGES.unknown)
+  })
+
   it('makes only addresses PageBinder will open', () => {
-    for (const input of ['www.example.com', 'example.com/page', 'someone@example.com', 'https://example.com', 'mailto:a@b.cc', 'HTTP://EXAMPLE.COM']) expect(canOpenAddress(accepted(input))).toBe(true)
+    for (const input of ['www.example.com', 'example.com/page', 'someone@example.com', 'https://example.com', 'mailto:a@b.cc', 'HTTP://EXAMPLE.COM', 'example.com:8080/status', '192.168.1.20/admin', ...notOpenable]) {
+      const r = normaliseAddress(input)
+      if (r.ok) expect(canOpenAddress(r.href)).toBe(true)
+    }
   })
 })
 
@@ -65,12 +75,27 @@ describe('which links PageBinder opens', () => {
   })
 
   it('opens nothing else that old or pasted pages can hold', () => {
-    for (const href of ['', 'javascript:alert(1)', 'file:///C:/x.txt', 'ftp://example.com/f', 'tel:123', 'data:text/plain,x', '/relative/page', 'page.html', 'www.example.com', 'https://', 'mailto:', ' https://example.com', 'https://example.com/a b', 'https://exa\u0000mple.com', 'https://example.com\n']) {
+    for (const href of ['', ' ', 'javascript:alert(1)', ' javascript:alert(1)', 'java\nscript:alert(1)', 'file:///C:/x.txt', 'ftp://example.com/f', 'tel:123', 'data:text/plain,x', '/relative/page', 'page.html', 'www.example.com', 'https://', 'mailto:', 'mailto: ', 'https://exa mple.com', 'https://exa\u0000mple.com', 'https://example.com/\u0001', 'https://example.com/\u00a0x']) {
       expect(canOpenAddress(href)).toBe(false)
+      expect(openableAddress(href)).toBeNull()
     }
     expect(canOpenAddress(null)).toBe(false)
     expect(canOpenAddress(undefined)).toBe(false)
     expect(canOpenAddress(42)).toBe(false)
+  })
+
+  it('opens a pasted address with spaces or line breaks in it as a browser does', () => {
+    // Links pasted from web pages and email often hold them; a browser drops the line breaks and the
+    // spaces around the address, and writes a space inside it as %20.
+    expect(canOpenAddress('mailto:info@example.com?subject=Order enquiry')).toBe(true)
+    expect(openableAddress('mailto:info@example.com?subject=Order enquiry')).toBe('mailto:info@example.com?subject=Order%20enquiry')
+    expect(openableAddress('https://example.com/a b')).toBe('https://example.com/a%20b')
+    expect(openableAddress(' https://example.com ')).toBe('https://example.com')
+    expect(openableAddress('https://example.com/long/\r\n  path')).toBe('https://example.com/long/%20%20path')
+    expect(openableAddress('https://example.com\n')).toBe('https://example.com')
+    // Any other address is opened exactly as the link holds it.
+    expect(openableAddress('https://example.com/page?a=1#top')).toBe('https://example.com/page?a=1#top')
+    expect(openableAddress('mailto:someone@example.com')).toBe('mailto:someone@example.com')
   })
 })
 

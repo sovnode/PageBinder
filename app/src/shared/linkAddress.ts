@@ -33,12 +33,20 @@ export function normaliseAddress(input: string): AddressCheck {
   const s = input.trim()
   if (!s) return { ok: false, message: ADDRESS_MESSAGES.empty }
   if (/\s/u.test(s)) return { ok: false, message: ADDRESS_MESSAGES.spaces }
-  if (/^(?:https?|mailto):/i.test(s)) return canOpenAddress(s) ? { ok: true, href: s } : { ok: false, message: ADDRESS_MESSAGES.unknown }
-  if (EMAIL.test(s)) return { ok: true, href: `mailto:${s}` }
+  if (/^(?:https?|mailto):/i.test(s)) return opens(s)
+  if (EMAIL.test(s)) return opens(`mailto:${s}`)
   // Before the scheme check: "example.com:8080/page" starts with what looks like a scheme.
-  if (WWW.test(s) || BARE_HOST.test(s) || BARE_IP.test(s)) return { ok: true, href: `https://${s}` }
+  if (WWW.test(s) || BARE_HOST.test(s) || BARE_IP.test(s)) return opens(`https://${s}`)
   if (ANY_SCHEME.test(s)) return { ok: false, message: ADDRESS_MESSAGES.scheme }
   return { ok: false, message: ADDRESS_MESSAGES.unknown }
+}
+
+/**
+ * Accepted only when PageBinder opens it as it is, so the dialog never makes a link that cannot be
+ * opened ("example.com:99999", "999.1.1.1", a control character).
+ */
+function opens(href: string): AddressCheck {
+  return openableAddress(href) === href ? { ok: true, href } : { ok: false, message: ADDRESS_MESSAGES.unknown }
 }
 
 /**
@@ -65,12 +73,24 @@ export function linkTipHint(href: unknown, mac: boolean): string {
  * relative to some web page), and those are not opened.
  */
 export function canOpenAddress(href: unknown): href is string {
-  if (typeof href !== 'string' || !href || /[\s\u0000-\u001f\u007f]/u.test(href) || !WEB_OR_MAIL.test(href)) return false
+  return openableAddress(href) !== null
+}
+
+/**
+ * The address PageBinder opens for a link, or null when it opens none (see canOpenAddress). Links
+ * pasted from web pages and email can hold line breaks and spaces ("mailto:…?subject=Order enquiry"),
+ * which browsers accept: as they do, line breaks and tabs are dropped, spaces around the address
+ * trimmed, and a space inside it written as %20. Any other address is opened as the link holds it.
+ */
+export function openableAddress(href: unknown): string | null {
+  if (typeof href !== 'string') return null
+  const s = href.replace(/[\t\n\r]/g, '').trim().replace(/ /g, '%20')
+  if (!s || /[\s\u0000-\u001f\u007f]/u.test(s) || !WEB_OR_MAIL.test(s)) return null
   try {
-    const url = new URL(href)
-    if (url.protocol === 'mailto:') return url.pathname.length > 0
-    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.length > 0
+    const url = new URL(s)
+    if (url.protocol === 'mailto:') return url.pathname.length > 0 ? s : null
+    return (url.protocol === 'http:' || url.protocol === 'https:') && url.hostname.length > 0 ? s : null
   } catch {
-    return false
+    return null
   }
 }
