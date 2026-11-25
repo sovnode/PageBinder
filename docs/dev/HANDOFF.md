@@ -17,6 +17,20 @@ Entry format:
 
 ---
 
+## 2026-11-24 · platform (Windows 11, x64) · fix/windows-copied-page-redraw
+**Changed:** Two 1.2.6 bug fixes in shared renderer code (`fec874a`, `f39ec74`, then this commit, on top of `main` at `70466b2`); details are in `DEVELOPMENT_PLAN.md`, Version 1.2.6:
+- **A copied page shows its own text.** `copyPage` gives the copy a new page ID but keeps its text box IDs, and TipTap reads a box's content only on mount, so going straight from a page to its copy (by tab or page list) kept the first page's text on screen, and typing saved it into the copy. `openPage` in `App.tsx` now bumps `canvasEpoch` for every page opened except the page already shown with the same content; `restoreDraft` bumps it too (Page History restore goes through `openPage`). `Canvas.tsx` reports the first search count of a fresh canvas (`matchesRef` starts at -1), or a page with no match kept the last page's count. Existing pages need no change.
+- **Undo of a change on another page applies to that page.** `step()` read `pageRef.current` right after `goToPage`, before React drew, so the snapshot took the previous page's name, ID, and manifest, and the save renamed the undone page's folder. `openPage` now sets `pageRef.current` itself. An entry whose page cannot be opened (its section deleted) is skipped with a message, the tabs go back to what they were (`navRef`), and the next undo goes on. Also in 1.2.5.
+- Tests: `copiedPageShowsItsOwnText` in `scripts/e2e-view.ts` (tabs, page list, Page History, draft, search count, the deleted-section undo), and the undo step of `groupsInPageList` now checks the saved page keeps its folder, ID, name, and pictures.
+
+**Found:** Found from a user report on real notebooks (two exam pages, one copied from the other into another section). The undo fault was found by review while checking the first fix. Each test part was shown to fail without its piece of the fix.
+
+**Checked:** On this machine, on `f39ec74`: type check clean; 182 unit tests; the full `npm run e2e` (13 suites) passed. Independent review passes on each fix; every confirmed finding was fixed. The dev build ran on a copy of the user's notebook for their test; the real notebooks were only read. Nothing was run on macOS.
+
+**Next platform must check:** Lead Mac: `/sync`, then the full `npm run e2e`, watching `e2e-view.ts` (it uses Meta+ArrowRight for the end of a line on macOS). By hand: copy a page into another section, change the copy's text, and switch between the two by tab; each shows its own text.
+
+**Open:** The previous entry's open items stand (the macOS end-to-end failure on `1c67f13`, the lock-check leak). Rare and not handled: a page folder duplicated by hand outside PageBinder has its source's page ID, which the undo check accepts as the same page.
+
 ## 2026-11-23 · platform (Windows 11, x64) · fix/windows-view-and-links
 **Changed:** 1.2.6 work asked for by the user on this Windows machine and tested by them by hand in `npm run dev` (`6a3cb0d..` this commit, 17 commits on top of `main` at `6a3cb0d`, which has not moved since). Shared code changed in described steps; details are in `DEVELOPMENT_PLAN.md`, Version 1.2.6:
 - **Links.** Web addresses typed or pasted stay plain text, and text typed after a link stays outside it (link options in `shared/render/extensions.ts`; the mark itself is unchanged). As in Office: Insert > Link… and Add link… on the right-click menu (Ctrl+K / Cmd+K) with Text to show and Address; with nothing highlighted, the word at the caret or the word right-clicked; Edit link…; Ctrl+click (Cmd+click) opens through `link:open` in the main process, which allows only http, https, and mailto (`main/links.ts`); a hand pointer while the key is held and a hover tip; Open link, Copy link, and Remove link on the menu. New links save exactly as 1.2.5 links do. New test hook `PAGEBINDER_TEST_OPENED_LINKS`.
