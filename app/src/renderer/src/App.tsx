@@ -130,6 +130,12 @@ export function App(): JSX.Element {
   const pageRef = useRef<PageState | null>(null)
   pageRef.current = page
   /**
+   * Bumped to draw the canvas afresh: whenever a page opens that is not the one shown (see openPage),
+   * when a draft is restored, and when the program itself changed
+   * text boxes' text (text boxes read their text only when first drawn).
+   */
+  const [canvasEpoch, setCanvasEpoch] = useState(0)
+  /**
    * The page last opened in each section of the open notebook (page ID by section path): opening a
    * section goes back to it. Kept for the session per notebook (by root), and filled when a notebook
    * opens from what this computer remembers (`lastPagesReady`), which the main process keeps by
@@ -436,7 +442,16 @@ export function App(): JSX.Element {
       try {
         const loaded = await window.pagebinder.page.load(rel)
         lastHistoryKey.current = null
+        const shown = pageRef.current
         setPage({ ...loaded, dirty: false, version: 0 })
+        // Text boxes read their text only when first drawn, and React keeps a box on screen while
+        // the next page has one with the same ID: a copied page keeps its original's box IDs, and a
+        // version restored from Page History keeps the page's own. So the page opened is drawn afresh
+        // from what was loaded, or the last page's text would stay on screen and be saved over this
+        // one. Only the page already shown, reopened in the same folder with the same content (it was
+        // just saved), keeps its drawing, and with it the place scrolled to and each box's undo.
+        const same = !!shown && shown.relPath === loaded.relPath && shown.doc.id === loaded.doc.id && JSON.stringify(shown.doc.objects) === JSON.stringify(loaded.doc.objects)
+        if (!same) setCanvasEpoch((n) => n + 1)
         setSaveStatus('saved')
         // Every page shown, by any route, is the one its section opens on next time.
         rememberOpened(loaded.relPath, loaded.doc.id)
@@ -830,8 +845,6 @@ export function App(): JSX.Element {
 
   /** The page just created and not yet named (its first name also goes into its title block). */
   const freshPageRel = useRef<string | null>(null)
-  /** Bumped to redraw the canvas from the page file, when the program itself changed text boxes' text. */
-  const [canvasEpoch, setCanvasEpoch] = useState(0)
   /** A new page in `target` (the open section when not given), opened for naming. */
   const addPage = useCallback(async (target?: string): Promise<void> => {
     const sec = target ?? sectionRel
@@ -928,6 +941,8 @@ export function App(): JSX.Element {
 
   const restoreDraft = (): void => {
     setPage((cur) => (cur && cur.draft ? { ...cur, doc: cur.draft, draft: undefined, dirty: true, version: cur.version + 1, notices: cur.notices.filter((n) => n.kind !== 'draft-available') } : cur))
+    // The draft's text boxes have the page's IDs: draw them afresh so the draft's text shows.
+    setCanvasEpoch((n) => n + 1)
     window.setTimeout(() => void savePage(), 0)
   }
   const discardDraft = (): void => {

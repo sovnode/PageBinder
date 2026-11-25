@@ -55,6 +55,13 @@ Version 1.2.6 - in development (not yet released)
 - Undo that goes back to a change on a page in another section now moves
   the section tabs there too, so File > New Page and search work in the
   section you see.
+- A copied page now always shows its own text. Before, going straight
+  from a page to a copy of it (or back), by its section tab or the page
+  list, could leave the first page's text on screen, and typing there saved
+  that text into the page you had opened. Opening any other page in
+  between showed the right text. Restoring a version from Page History,
+  or unsaved changes found after a crash, now also shows the restored text
+  straight away.
 
 
 Version 1.2.5 - 7 November 2026

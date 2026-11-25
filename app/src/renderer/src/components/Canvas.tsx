@@ -380,7 +380,9 @@ export function Canvas({
   )
 
   // Search highlights: recomputed whenever the page content or the terms change.
-  const matchesRef = useRef(0)
+  // The count last reported, -1 before the first report: the canvas is drawn afresh for every page
+  // opened, and must always report its first count, or the window keeps the last page's.
+  const matchesRef = useRef(-1)
   useEffect(() => {
     const root = canvasRef.current
     if (!root || !search || !search.terms.length) {

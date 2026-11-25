@@ -13,9 +13,10 @@ import { join, resolve } from 'node:path'
 import { tmpdir } from 'node:os'
 import { createNotebook } from '../src/main/storage/notebook'
 import { createGroup, createSection, setContainerInactive, setPagesInactive } from '../src/main/storage/section'
-import { createPage } from '../src/main/storage/page'
+import { createPage, savePage } from '../src/main/storage/page'
+import { copyPage } from '../src/main/storage/copymove'
 import { ensureTemplatesNotebook } from '../src/main/storage/templates'
-import type { NotebookMeta, PageDoc } from '../src/shared/types'
+import type { CanvasObject, NotebookMeta, PageDoc } from '../src/shared/types'
 
 function assert(cond: unknown, msg: string): asserts cond {
   if (!cond) throw new Error(`ASSERT: ${msg}`)
@@ -426,6 +427,7 @@ async function main(): Promise<void> {
 
   await groupsInPageList(base, userData)
   await lastPageInSection(base, userData)
+  await copiedPageShowsItsOwnText(base, userData)
   process.stdout.write(`\nPASS: view. Files kept at ${base}\n`)
 }
 
@@ -1115,6 +1117,145 @@ async function lastPageInSection(base: string, userData: string): Promise<void> 
   await shows(p3, 'Letters', 'Letter one', 'that section, once the wait is over')
   step('a section opened while another waits for what is remembered stays open')
   await third.app.close()
+}
+
+/**
+ * 7. A copied page keeps its original's text box IDs (only the page gets a new ID), and a version
+ *    restored from Page History or a draft restored keeps the page's own. Text boxes read their text
+ *    only when first drawn, so until 1.2.6 the canvas kept the last page's boxes, and their text, on
+ *    screen for such a page; typing there then saved that text over it. Each must show its own text.
+ */
+async function copiedPageShowsItsOwnText(base: string, userData: string): Promise<void> {
+  const root = await createNotebook(base, 'Copied page notebook')
+  const first = await createSection(root, '', 'First pet', '#1D9E75')
+  const second = await createSection(root, '', 'Second pet', '#378ADD')
+  const exam = await createPage(root, first, 'Exam')
+  const box = (text: string): CanvasObject => ({ kind: 'text', id: 'exam-box', x: 96, y: 96, width: 480, content: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text }] }] } })
+  await savePage(root, exam.relPath, { ...exam.doc, objects: [box('Exam of the first pet')] })
+  const copyRel = await copyPage(root, exam.relPath, second)
+  const file = (rel: string): string => join(root, rel, 'page.json')
+  const doc = async (rel: string): Promise<PageDoc> => JSON.parse(await fs.readFile(file(rel), 'utf8')) as PageDoc
+  const copied = await doc(copyRel)
+  assert(copied.id !== exam.doc.id && copied.objects.length === 1 && copied.objects[0]!.id === 'exam-box', `the copy has a new page ID and its original's text box ID (${JSON.stringify(copied.objects.map((o) => o.id))})`)
+  await savePage(root, copyRel, { ...copied, objects: [box('Exam of the second pet')] })
+  const sameRel = await copyPage(root, exam.relPath, first)
+  await savePage(root, sameRel, { ...(await doc(sameRel)), objects: [box('Exam of the same-section copy')] })
+  const textOf = (d: PageDoc): string => JSON.stringify(d.objects)
+  // The end of the line: on macOS Playwright's End only scrolls.
+  const lineEnd = process.platform === 'darwin' ? 'Meta+ArrowRight' : 'End'
+
+  const { app, page } = await launch(userData, root)
+  const tab = (label: string): ReturnType<Page['locator']> => page.locator('.section-tabs .tab:not(.group):not(.add)', { hasText: new RegExp(`^${label}$`) })
+  /** Wait until the tab is on and the text box shows `text`; then check it. */
+  const shows = async (label: string, text: string, what: string): Promise<void> => {
+    const now = (): Promise<{ tab: string | null; text: string | null }> => page.evaluate(() => ({ tab: document.querySelector('.section-tabs .tab.on')?.textContent ?? null, text: document.querySelector('.text-container .tiptap')?.textContent ?? null }))
+    await page
+      .waitForFunction(({ t, x }) => document.querySelector('.section-tabs .tab.on')?.textContent === t && document.querySelector('.text-container .tiptap')?.textContent === x, { t: label, x: text }, { timeout: 5000 })
+      .catch(() => undefined)
+    const got = await now()
+    assert(got.tab === label && got.text === text, `${what}: ${label} shows "${text}" (${JSON.stringify(got)})`)
+  }
+  await shows('First pet', 'Exam of the first pet', 'the notebook opens')
+  await tab('Second pet').click()
+  await shows('Second pet', 'Exam of the second pet', 'the copy’s section, by its tab')
+  await tab('First pet').click()
+  await shows('First pet', 'Exam of the first pet', 'back to the original, by its tab')
+  await tab('Second pet').click()
+  await shows('Second pet', 'Exam of the second pet', 'the copy again')
+  step('a copied page, with its original’s text box IDs, shows its own text when its tab is clicked')
+
+  // Typing in the copy changes the copy's file only, and the original's file is left as it was.
+  const firstBefore = await fs.readFile(file(exam.relPath), 'utf8')
+  await page.locator('.text-container .tiptap').first().click()
+  await page.keyboard.press(lineEnd)
+  await page.keyboard.type(' typed here')
+  await saveViaMenu(page)
+  assert(textOf(await doc(copyRel)).includes('Exam of the second pet typed here'), 'the copy’s file has the text typed in it')
+  assert((await fs.readFile(file(exam.relPath), 'utf8')) === firstBefore, 'the original’s file is untouched')
+  await tab('First pet').click()
+  await shows('First pet', 'Exam of the first pet', 'the original after typing in the copy')
+  step('text typed in the copy is saved to the copy, and the original keeps its own')
+
+  // A copy in the original's own section (made before the window opened) is opened from the page list.
+  const rows = page.locator('.page-list .page-row:not(.add)')
+  await page.waitForFunction(() => document.querySelectorAll('.page-list .page-row:not(.add)').length === 2, undefined, { timeout: 5000 })
+  await rows.nth(1).click()
+  await page.waitForFunction(() => document.querySelector('.page-list .page-row.on') === document.querySelectorAll('.page-list .page-row:not(.add)')[1])
+  await shows('First pet', 'Exam of the same-section copy', 'a copy in the same section, from the page list')
+  await rows.nth(0).click()
+  await shows('First pet', 'Exam of the first pet', 'the original, from the page list')
+  step('a copy in the same section shows its own text when opened from the page list')
+
+  // The page already open, clicked again in the list, keeps its drawing (the place scrolled to, and
+  // each box's own undo): its content is what was just saved.
+  await page.evaluate(() => document.querySelector('.text-container .tiptap')!.setAttribute('data-kept', 'yes'))
+  await rows.nth(0).click()
+  await page.waitForTimeout(500)
+  assert((await page.evaluate(() => document.querySelector('.text-container .tiptap')?.getAttribute('data-kept'))) === 'yes', 'the page already open, clicked again, is not drawn afresh')
+  step('the page already open, clicked again in the list, keeps its drawing')
+
+  // Search: opening a page with no match after one with a match says so, rather than keeping the
+  // last page's count (the canvas is drawn afresh for the page, and reports its own count).
+  await page.waitForFunction(() => !(document.querySelector('.search-field input') as HTMLInputElement).placeholder.startsWith('Indexing'), undefined, { timeout: 30000 })
+  await page.locator('.search-field input').fill('same')
+  await page.waitForSelector('.search-dropdown .search-hit')
+  await page.locator('.search-dropdown .search-hit').first().click()
+  await shows('First pet', 'Exam of the same-section copy', 'the search hit')
+  await page.waitForFunction(() => document.querySelector('.search-bar')?.textContent?.startsWith('1 of 1 match'), undefined, { timeout: 5000 })
+  await rows.nth(0).click()
+  await shows('First pet', 'Exam of the first pet', 'a page with no match, from the page list')
+  const bar = await page.waitForFunction(() => document.querySelector('.search-bar')?.textContent?.startsWith('No matches on this page'), undefined, { timeout: 5000 }).then(() => null, async () => page.evaluate(() => document.querySelector('.search-bar')?.textContent ?? null))
+  assert(bar === null, `a page with no match says so in the search bar (${bar})`)
+  await page.locator('.search-bar button').last().click()
+  await page.waitForSelector('.search-bar', { state: 'detached' })
+  step('a page with no search match, opened after one with a match, says so')
+
+  // A version restored from Page History shows on screen, and typing after it keeps it.
+  await tab('Second pet').click()
+  await shows('Second pet', 'Exam of the second pet typed here', 'the copy before restoring a version')
+  await menu(app, 'menu:history')
+  await page.waitForSelector('.preview.history')
+  await page.waitForFunction(() => document.querySelectorAll('.history-row').length >= 1)
+  await page.locator('.history-row').nth(0).click()
+  await page.locator('.preview-bar button', { hasText: 'Restore this version' }).click()
+  await page.waitForSelector('.preview.history', { state: 'detached' })
+  await shows('Second pet', 'Exam of the second pet', 'the restored version')
+  await page.locator('.text-container .tiptap').first().click()
+  await page.keyboard.press(lineEnd)
+  await page.keyboard.type(' after restore')
+  await saveViaMenu(page)
+  const afterRestore = textOf(await doc(copyRel))
+  assert(afterRestore.includes('Exam of the second pet after restore') && !afterRestore.includes('typed here'), `typing after a restore keeps the restored text (${afterRestore})`)
+  step('a version restored from Page History shows its text, and typing after it keeps it')
+  await app.close()
+
+  // A draft restored shows on screen. The draft is newer than the page, as after a crash.
+  const good = await doc(exam.relPath)
+  const draft: PageDoc = { ...good, modified: new Date(Date.parse(good.modified) + 60_000).toISOString(), objects: [box('Draft of the first pet')] }
+  const { withChecksum } = await import('../src/main/storage/checksum')
+  await fs.writeFile(join(root, exam.relPath, 'page.json.autosave'), JSON.stringify(withChecksum(draft)))
+  const again = await launch(userData, root)
+  const p2 = again.page
+  // The tab opens the original (the page last opened in its section), drawn with the file's text,
+  // with the draft offered. It is opened once only, so a second load cannot replace the restore.
+  await p2.locator('.section-tabs .tab', { hasText: /^First pet$/ }).click()
+  await p2
+    .waitForFunction(() => {
+      const rows = document.querySelectorAll('.page-list .page-row:not(.add)')
+      return rows.length === 2 && document.querySelector('.page-list .page-row.on') === rows[0] && document.querySelector('.text-container .tiptap')?.textContent === 'Exam of the first pet'
+    }, undefined, { timeout: 5000 })
+    .catch(() => undefined)
+  await p2.waitForSelector('.notice.draft-available')
+  const before = await p2.evaluate(() => document.querySelector('.text-container .tiptap')?.textContent ?? null)
+  assert(before === 'Exam of the first pet', `before Restore, the page shows the file’s text (${before})`)
+  await p2.locator('.notice.draft-available button.primary').click()
+  await p2.waitForFunction(() => document.querySelector('.text-container .tiptap')?.textContent === 'Draft of the first pet', undefined, { timeout: 5000 }).catch(() => undefined)
+  const onScreen = await p2.evaluate(() => document.querySelector('.text-container .tiptap')?.textContent ?? null)
+  assert(onScreen === 'Draft of the first pet', `the restored draft shows on screen (${onScreen})`)
+  await saveViaMenu(p2)
+  assert(textOf(await doc(exam.relPath)).includes('Draft of the first pet'), 'the restored draft is saved')
+  step('a restored draft shows its text')
+  await again.app.close()
 }
 
 main().catch(async (err) => {
