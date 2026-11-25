@@ -716,6 +716,10 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   await p2.waitForTimeout(300)
   assert((await body.evaluate((el) => el.scrollTop)) === 0, `opening a page at the top of the list (which saves the page before) leaves the list there (scrolled to ${await body.evaluate((el) => el.scrollTop)})`)
   await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  // Undo takes the page it goes back to as it is, not the page shown when Ctrl+Z was pressed: its
+  // name, ID, and pictures stay its own, and the page shown before is left as it was.
+  const penBefore = JSON.parse(await fs.readFile(join(root, lastPen, 'page.json'), 'utf8')) as PageDoc
+  const inboxBefore = await fs.readFile(join(root, inboxNote, 'page.json'), 'utf8')
   await p2.keyboard.press(`${mod}+z`)
   const tabFollowed = await p2.waitForFunction(() => document.querySelector('.tab.on')?.textContent === 'Pens', null, { timeout: 5000 }).then(
     () => true,
@@ -723,6 +727,23 @@ async function groupsInPageList(base: string, userData: string): Promise<void> {
   )
   assert(tabFollowed && (await p2.locator('.crumb.current').innerText()) === 'Zoo', `undo opens the page with the tabs and breadcrumb (tab ${await p2.locator('.tab.on').innerText()}, breadcrumb ${await p2.locator('.crumb.current').innerText()})`)
   await p2.locator('.text-container', { hasText: 'Undo me' }).waitFor({ state: 'detached', timeout: 3000 })
+  await saveViaMenu(p2)
+  const pensNow = (await fs.readdir(join(root, pens))).filter((n) => n.endsWith('.page') && !n.startsWith('Pen '))
+  assert(
+    await fs.access(join(root, lastPen, 'page.json')).then(
+      () => true,
+      () => false
+    ),
+    `undo leaves the page it went back to in its own folder (other pages in its section: ${pensNow.join(', ') || 'none'})`
+  )
+  const penAfter =JSON.parse(await fs.readFile(join(root, lastPen, 'page.json'), 'utf8')) as PageDoc
+  assert(
+    penAfter.id === penBefore.id && penAfter.title === penBefore.title && JSON.stringify(penAfter.manifest) === JSON.stringify(penBefore.manifest) && (penAfter.titleSource ?? null) === (penBefore.titleSource ?? null),
+    `undo keeps the page’s own ID, name, and pictures (id ${penAfter.id} was ${penBefore.id}, title ${penAfter.title} was ${penBefore.title})`
+  )
+  assert(!penAfter.objects.some((o) => JSON.stringify(o).includes('Undo me')), 'the undone text box is gone from the saved page')
+  assert((await fs.readFile(join(root, inboxNote, 'page.json'), 'utf8')) === inboxBefore, 'the page shown before undo is left as it was')
+  assert((await p2.locator('.page-tree [aria-current=page]').getAttribute('data-rel')) === lastPen, 'the page undo went back to is the one shown')
   const inSight = (rel: string): Promise<boolean> =>
     p2.evaluate((r) => {
       const row = document.querySelector(`.page-tree [data-rel="${r}"]`)
@@ -1227,6 +1248,45 @@ async function copiedPageShowsItsOwnText(base: string, userData: string): Promis
   const afterRestore = textOf(await doc(copyRel))
   assert(afterRestore.includes('Exam of the second pet after restore') && !afterRestore.includes('typed here'), `typing after a restore keeps the restored text (${afterRestore})`)
   step('a version restored from Page History shows its text, and typing after it keeps it')
+
+  // Undo of a change on a page whose section has since been deleted skips that change, says so, and
+  // leaves the tabs on the page shown; the next undo goes on to the change before it.
+  const mod = process.platform === 'darwin' ? 'Meta' : 'Control'
+  const addBox = async (text: string): Promise<void> => {
+    await page.locator('.canvas').click({ button: 'right', position: { x: 200, y: 420 } })
+    await page.locator('.context-item', { hasText: /^Text box$/ }).click()
+    await page.waitForTimeout(250)
+    await page.keyboard.type(text)
+    await page.keyboard.press('Escape')
+    await page.waitForSelector('.text-container.selected')
+  }
+  await tab('First pet').click()
+  await shows('First pet', 'Exam of the first pet', 'the original before adding a box to undo')
+  await addBox('Keep me for now')
+  await tab('Second pet').click()
+  await shows('Second pet', 'Exam of the second pet after restore', 'the copy before adding a box to undo')
+  await addBox('Gone with its section')
+  await tab('First pet').click()
+  await shows('First pet', 'Exam of the first pet', 'the original again')
+  await tab('Second pet').click({ button: 'right' })
+  await page.locator('.context-item', { hasText: /^Delete section…$/ }).click()
+  await page.locator('.dialog button[type=submit]').click()
+  await tab('Second pet').waitFor({ state: 'detached' })
+  await page.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await page.keyboard.press(`${mod}+z`)
+  const skipped = await page.waitForFunction(() => document.querySelector('.error-bar')?.textContent?.includes('Undo skipped a change'), undefined, { timeout: 5000 }).then(
+    () => true,
+    async () => page.evaluate(() => document.querySelector('.error-bar')?.textContent ?? 'no message')
+  )
+  assert(skipped === true, `undo of a change on a deleted section’s page says it is skipped (${skipped})`)
+  await page.waitForTimeout(300)
+  const after = await page.evaluate(() => ({ tab: document.querySelector('.section-tabs .tab.on')?.textContent ?? null, kept: Array.from(document.querySelectorAll('.text-container .tiptap')).some((e) => e.textContent === 'Keep me for now') }))
+  assert(after.tab === 'First pet' && after.kept, `the tabs stay on the page shown, which is unchanged (${JSON.stringify(after)})`)
+  await page.locator('.error-bar button', { hasText: 'Dismiss' }).click()
+  await page.keyboard.press(`${mod}+z`)
+  await page.locator('.text-container', { hasText: 'Keep me for now' }).waitFor({ state: 'detached', timeout: 5000 })
+  assert((await page.locator('.section-tabs .tab.on').innerText()) === 'First pet', 'the next undo takes back the change before it, on the page shown')
+  step('undo of a change on a deleted section’s page skips it, and the next undo goes on')
   await app.close()
 
   // A draft restored shows on screen. The draft is newer than the page, as after a crash.
@@ -1255,6 +1315,37 @@ async function copiedPageShowsItsOwnText(base: string, userData: string): Promis
   await saveViaMenu(p2)
   assert(textOf(await doc(exam.relPath)).includes('Draft of the first pet'), 'the restored draft is saved')
   step('a restored draft shows its text')
+
+  // With the notebook's last section deleted no page is shown; an undo of a change in it leaves the
+  // tabs on no section, rather than on the deleted one.
+  await p2.locator('.canvas').click({ button: 'right', position: { x: 200, y: 420 } })
+  await p2.locator('.context-item', { hasText: /^Text box$/ }).click()
+  await p2.waitForTimeout(250)
+  await p2.keyboard.type('In the last section')
+  await p2.keyboard.press('Escape')
+  await p2.waitForSelector('.text-container.selected')
+  await p2.locator('.section-tabs .tab', { hasText: /^First pet$/ }).click({ button: 'right' })
+  await p2.locator('.context-item', { hasText: /^Delete section…$/ }).click()
+  await p2.locator('.dialog button[type=submit]').click()
+  await p2.locator('.section-tabs .tab', { hasText: /^First pet$/ }).waitFor({ state: 'detached' })
+  await p2.waitForSelector('.text-container', { state: 'detached' })
+  await p2.evaluate(() => (document.activeElement as HTMLElement | null)?.blur())
+  await p2.keyboard.press(process.platform === 'darwin' ? 'Meta+z' : 'Control+z')
+  await p2.waitForFunction(() => document.querySelector('.error-bar')?.textContent?.includes('Undo skipped a change'), undefined, { timeout: 5000 })
+  await p2.waitForTimeout(300)
+  const left = await p2.evaluate(() => ({ on: document.querySelectorAll('.section-tabs .tab.on').length, boxes: document.querySelectorAll('.text-container').length, crumb: document.querySelector('.crumb.current')?.textContent ?? null }))
+  assert(left.on === 0 && left.boxes === 0 && left.crumb !== 'First pet', `with no page shown, the skipped undo leaves no section open (${JSON.stringify(left)})`)
+  // File > New Page then has no section to add to: it does nothing, rather than trying the deleted one.
+  await p2.locator('.error-bar button', { hasText: 'Dismiss' }).click()
+  await menu(again.app, 'menu:newPage')
+  await p2.waitForTimeout(1000)
+  const afterNew = await p2.evaluate(() => ({ error: document.querySelector('.error-bar')?.textContent ?? null, boxes: document.querySelectorAll('.text-container').length, rows: document.querySelectorAll('.page-list .page-row:not(.add)').length }))
+  const firstGone = await fs.access(join(root, first)).then(
+    () => false,
+    () => true
+  )
+  assert(afterNew.error === null && afterNew.boxes === 0 && afterNew.rows === 0 && firstGone, `File > New Page does nothing with no section open (${JSON.stringify(afterNew)}, deleted folder gone: ${firstGone})`)
+  step('with no page shown, an undo of a change in a deleted section leaves no section open')
   await again.app.close()
 }
 

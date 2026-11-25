@@ -353,13 +353,24 @@ export function App(): JSX.Element {
       try {
         ;(document.activeElement as HTMLElement | null)?.blur()
         if (entry.kind === 'objects') {
-          if (pageRef.current?.relPath !== entry.pageRel) {
+          const shown = pageRef.current
+          const tabs = { ...navRef.current }
+          if (shown?.relPath !== entry.pageRel && shown?.doc.id !== entry.doc.id) {
             await savePage()
             // The tabs and breadcrumb go with the page, as for any page opened in another section.
             await goToPage(entry.pageRel)
           }
           const cur = pageRef.current
-          if (!cur) return
+          // The page opened is the entry's when it has the entry's path, or its ID (the page was found
+          // where it moved). Otherwise it could not be opened, for example because its section was
+          // deleted: nothing is applied to the page shown instead, the tabs go back to where they
+          // were, and the change is dropped, so it does not stand in front of every undo after it.
+          if (!cur || (cur.relPath !== entry.pageRel && cur.doc.id !== entry.doc.id)) {
+            setGroupRel(tabs.groupRel)
+            setSectionRel(tabs.sectionRel)
+            setError(`${direction === 'undo' ? 'Undo' : 'Redo'} skipped a change: the page it was on is no longer in this notebook.`)
+            return
+          }
           to.push({ kind: 'objects', pageRel: cur.relPath, doc: cur.doc })
           applySnapshot(entry.doc)
         } else {
@@ -436,6 +447,7 @@ export function App(): JSX.Element {
       clearTimers()
       if (!rel) {
         setPage(null)
+        pageRef.current = null
         setSaveStatus('saved')
         return
       }
@@ -443,7 +455,11 @@ export function App(): JSX.Element {
         const loaded = await window.pagebinder.page.load(rel)
         lastHistoryKey.current = null
         const shown = pageRef.current
-        setPage({ ...loaded, dirty: false, version: 0 })
+        const next = { ...loaded, dirty: false, version: 0 }
+        setPage(next)
+        // Whoever awaits this reads the page opened straight away, not at the next drawing (undo of a
+        // change on another page applies it to the page it reads here).
+        pageRef.current = next
         // Text boxes read their text only when first drawn, and React keeps a box on screen while
         // the next page has one with the same ID: a copied page keeps its original's box IDs, and a
         // version restored from Page History keeps the page's own. So the page opened is drawn afresh

@@ -62,6 +62,11 @@ Version 1.2.6 - in development (not yet released)
   between showed the right text. Restoring a version from Page History,
   or unsaved changes found after a crash, now also shows the restored text
   straight away.
+- Undo that goes back to a change on another page now changes only that
+  page. Before, it could give that page the name of the page shown when
+  Undo was chosen, and lose its list of pictures. A change on a page that
+  is no longer in the notebook, for example in a deleted section, is
+  skipped with a message, and Undo goes on to the change before it.
 
 
 Version 1.2.5 - 7 November 2026
