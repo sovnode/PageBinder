@@ -29,7 +29,15 @@ Every release must be fully backward compatible with the previous release: it op
 
 ## No personal information on GitHub (the user's strict rule, 2026-10-15)
 Nothing published to GitHub may contain personal information: no names, email addresses (other than the PageBinder no-reply address), account or machine names, home-folder paths, or locations, in any commit (author, committer, or message), tag, release title or notes, file in any version, or the hidden metadata of an image or document.
-- **Commit and tag in UTC,** so no time zone is recorded: `TZ=UTC git commit …` and `TZ=UTC git tag …` (on Windows, set `TZ=UTC` in the shell first).
+- **Set the identity in every new clone, before the first commit (Windows especially).** A work PC often has a real name and a work email in its global git settings, and git uses them without asking. Run these in the clone, and leave the global settings alone:
+  - `git config --local user.name "PageBinder"`
+  - `git config --local user.email "4245724+sovnode@users.noreply.github.com"`
+  - `git config --local user.useConfigOnly true`
+  - Then `git config user.name` and `git config user.email` must print exactly those values. If not, stop.
+- **Check the commits themselves before every push:** `git fetch origin`, then `git log origin/main..HEAD --format="%h | %an <%ae> | %cn <%ce> | %ad | %s%n%b"`. Every line must show only that identity and `+0000`. Do not describe the PC's owner, employer, or company software in notes.
+- **If something personal was already pushed, stop and tell the user straight away.** A new commit or a force-push does not remove it from GitHub.
+- **Never push from a clone made before 22 December 2026.** The repository was replaced that day. Save local work as a patch, make a fresh clone, set the identity, and apply the patch there.
+- **Commit and tag in UTC,** so no time zone is recorded: `TZ=UTC git commit …` and `TZ=UTC git tag …` (on Windows, set `TZ=UTC` in the shell first; in PowerShell, `$env:TZ = 'UTC'`).
 - **Check before every push:** the staged diff, every new commit message, and the metadata of any new image or document (`exiftool`; `unzip -p <file> docProps/*` for Office files). The lead Mac's clone also has a local pre-push hook that refuses commits with the owner's details or a time zone other than UTC.
 - **The history was rewritten on 15 October 2026** at the user's request: one commit message named the owner, and every commit and tag recorded the local time zone. Every commit ID changed then (these notes quote the new ones); the old history exists only in a local backup on the lead Mac.
 
